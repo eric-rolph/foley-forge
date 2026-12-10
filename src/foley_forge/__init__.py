@@ -6,7 +6,7 @@ sound effects, and export an editor timeline (FCPXML / FCP7 XML / EDL).
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from .config import Config
 from .models import AnalysisResult, Cue, Timeline, TimelineClip

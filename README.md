@@ -66,6 +66,12 @@ foley-forge captions talk.mp4 --format srt --burn-in --transcript-out transcript
 foley-forge trim-silence talk.mp4 --threshold-db -35 --min-silence 0.4 --margin 0.1 --edl trim.edl
 foley-forge cut-fillers talk.mp4 --transcript transcript.json --margin 0.03 --dry-run --json
 
+# highlight / Shorts extraction (with optional 9:16 vertical center-crop & EDL):
+foley-forge highlights long_video.mp4 --min-dur 15 --max-dur 45 --max-clips 3 --vertical --transcript transcript.json --dry-run --json
+
+# interactive local Cue Review Web UI (audition SFX, accept/reject/swap, export accepted cues):
+foley-forge review out/scene_narrative.json --port 8765
+
 # open out/drop.xml in DaVinci Resolve / Premiere, or out/drop.fcpxml in Final Cut.
 # read out/scene_narrative.md to see what it detected and why.
 ```
@@ -150,11 +156,13 @@ silence trimming & jump-cuts, and beat-synced SFX.
 
 ## Status
 
-**v0.3 — the talking-head toolkit.** Full offline pipeline (ingest → scenes → beat-snapped transitions →
-matched SFX → xmeml/FCPXML/EDL), two-pass `loudnorm` + `sidechaincompress` auto-ducking
-(`foley-forge enhance`), and the talking-head toolkit (`foley-forge captions`,
-`foley-forge trim-silence`, `foley-forge cut-fillers`). Real VLM and `faster-whisper` backends work when
-configured. See [`CHANGELOG.md`](CHANGELOG.md).
+**v0.4 — repurposing & interactive cue review.** Full offline pipeline (ingest → scenes →
+beat-snapped transitions → matched SFX → xmeml/FCPXML/EDL), two-pass `loudnorm` +
+`sidechaincompress` auto-ducking (`foley-forge enhance`), the talking-head toolkit
+(`foley-forge captions`, `foley-forge trim-silence`, `foley-forge cut-fillers`), highlight /
+Shorts extraction with 9:16 vertical crop (`foley-forge highlights`), and the zero-dependency
+local Cue Review Web UI (`foley-forge review`). Real VLM and `faster-whisper` backends work
+when configured. See [`CHANGELOG.md`](CHANGELOG.md).
 
 ## License
 

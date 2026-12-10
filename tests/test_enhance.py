@@ -523,4 +523,4 @@ def test_pipeline_and_cli_analyze_v02_flags(sample_video, tmp_path):
 def test_cli_version():
     r = runner.invoke(app, ["version"])
     assert r.exit_code == 0
-    assert "0.3.0" in r.output
+    assert "0.4.0" in r.output

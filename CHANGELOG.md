@@ -3,6 +3,30 @@
 All notable changes to foley-forge are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this project uses semantic versioning.
 
+## [0.4.0] — 2026-12-10
+### Added
+- **Highlight / Shorts Extraction (`foley_forge.repurpose.highlights`, `foley-forge highlights`)**:
+  - Multi-signal candidate highlight scorer (`score_highlights`) combining scene cuts (`SceneCut` or
+    cut timestamps), audio RMS energy and onset density (`read_wav_mono` + `detect_onsets`), and
+    optional transcript / scene narrative hook keywords (`TranscriptResult`, SRT/VTT, or
+    `scene_narrative.json`).
+  - Ranked, non-overlapping `HighlightClip` candidates (`start`, `end`, `duration`, `score`,
+    `reasons`, `excerpt`) respecting `--min-dur`, `--max-dur`, and `--max-clips`.
+  - Pure `ffmpeg` clip extraction (`build_highlight_extract_cmd`, `run_highlight_extract`) with
+    optional `--vertical` 9:16 center-crop (`1080x1920`), CMX3600 EDL reel export
+    (`export_highlights_edl`, `write_highlights_edl`), and offline `--dry-run` / `--json` inspection.
+- **Interactive Local Cue Review Web UI (`foley_forge.review`, `foley-forge review`)**:
+  - Zero-external-dependency stdlib `ThreadingHTTPServer` (`ReviewServer`, `ReviewSession`) serving
+    a packaged dark NLE-inspired browser interface (`index.html`, `styles.css`, `app.js`).
+  - Loads any project timeline / `scene_narrative.json` alongside the bundled CC0 starter SFX pack
+    and optional `--sfx-dir` custom libraries.
+  - REST API: `GET /` & `/static/*`, `GET /api/timeline`, `GET /api/sfx/<name>` (WAV streaming with
+    HTTP byte-range support for in-browser auditioning), `POST /api/cues/<index>` (accept / reject /
+    swap SFX / nudge time & `gain_db`), and `POST /api/export` (exports accepted cues to FCPXML,
+    FCP7 XML, or EDL on disk and returns downloadable content).
+- **Packaging & test coverage**: packaged `review/static` assets in `pyproject.toml`, and added
+  unit, real-WAV, real-ffmpeg, HTTP API, and Typer CLI tests in `tests/test_repurpose_and_review.py`.
+
 ## [0.3.0] — 2026-12-10
 ### Added
 - **Talking-Head Toolkit (`foley_forge.talking_head`)**: zero-required-heavyweight-dependency

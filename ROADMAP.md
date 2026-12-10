@@ -23,7 +23,9 @@ either sharpens that core or extends it into a broader "automated editing" assis
       `--transition-style whoosh|riser|alternate`). *(reuses scenes + CC0 starter `riser.wav`)*
 - [x] **Beat detection** — `librosa.beat.beat_track` (plus numpy autocorrelation fallback) to snap cues/cuts
       to musical beats (`--beat-snap`, `--beat-window`).
-- [ ] Interactive review TUI/GUI: accept / reject / swap each cue before export *(deferred)*
+- [x] **Interactive review Web UI** — local zero-dependency dark NLE Cue Review server (`foley-forge review`)
+      to audition SFX in-browser, accept/reject/swap cues, nudge timing & gain, and export accepted cues to
+      FCPXML / FCP7 XML / EDL. *(shipped in v0.4)*
 
 ## v0.3 — the talking-head toolkit (shipped)
 - [x] **Captions / subtitles** — pluggable `faster-whisper` / offline `mock` transcription runner →
@@ -35,8 +37,15 @@ either sharpens that core or extends it into a broader "automated editing" assis
       `you know`, `i mean`, custom `--lexicon`) with neighbor-safe margin clamping + `ffmpeg` cut
       builder (`foley-forge cut-fillers`).
 
-## v0.4 — repurposing
-- [ ] **Highlight / Shorts extraction** — scene + transcript scoring → candidate clips
+## v0.4 — repurposing & interactive cue review (shipped)
+- [x] **Highlight / Shorts extraction** — scene cuts + audio energy/onset density + optional transcript/narrative
+      keyword scoring → ranked non-overlapping `HighlightClip` candidates, `ffmpeg` clip extraction with optional
+      9:16 vertical center-crop, and CMX3600 EDL reel export (`foley-forge highlights`).
+- [x] **Interactive Local Cue Review Web UI** — zero-external-dependency stdlib HTTP server + dark NLE-inspired
+      browser UI (`foley-forge review <timeline_json>`) with in-browser WAV auditioning, cue accept/reject/swap/nudge,
+      gain slider, and FCPXML / FCP7 XML / EDL export of accepted cues.
+
+## v0.5 — next up
 - [ ] **Auto-reframe to vertical** — subject-tracked 16:9 → 9:16 *(highest-risk; OSS options immature)*
 - [ ] **Speaker diarization** — pyannote 3.1 (per-speaker SFX/duck lanes)
 
