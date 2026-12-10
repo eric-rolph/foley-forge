@@ -178,6 +178,8 @@ def build_loudnorm_apply_cmd(
     cmd = [ffmpeg, "-y", "-i", str(input_path), "-af", af]
     if copy_video and Path(output_path).suffix.lower() in _VIDEO_EXTS:
         cmd.extend(["-c:v", "copy"])
+    if Path(output_path).suffix.lower() == ".wav":
+        cmd.extend(["-c:a", "pcm_s16le"])
     cmd.append(str(output_path))
     return cmd
 
@@ -211,10 +213,14 @@ def build_duck_cmd(
         )
     else:
         fc = f"[0:a][1:a]{sc_opts}[out]"
-    return [
+    cmd = [
         ffmpeg, "-y", "-i", str(music_path), "-i", str(voice_path),
-        "-filter_complex", fc, "-map", "[out]", str(output_path),
+        "-filter_complex", fc, "-map", "[out]",
     ]
+    if Path(output_path).suffix.lower() == ".wav":
+        cmd.extend(["-c:a", "pcm_s16le"])
+    cmd.append(str(output_path))
+    return cmd
 
 
 def build_sfx_stem_cmd(
