@@ -179,7 +179,9 @@ def build_loudnorm_apply_cmd(
     if copy_video and Path(output_path).suffix.lower() in _VIDEO_EXTS:
         cmd.extend(["-c:v", "copy"])
     if Path(output_path).suffix.lower() == ".wav":
-        cmd.extend(["-c:a", "pcm_s16le"])
+        # loudnorm upsamples internally to 192 kHz, causing ffmpeg to write
+        # WAVE_FORMAT_EXTENSIBLE (0xFFFE) which Python < 3.13 wave rejects.
+        cmd.extend(["-ar", "48000", "-c:a", "pcm_s16le"])
     cmd.append(str(output_path))
     return cmd
 
