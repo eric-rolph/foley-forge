@@ -54,6 +54,13 @@ pip install -e ".[audio,scenes]"
 # analyze a clip with the offline heuristic backend (no model needed):
 foley-forge analyze myclip.mp4 -o out/
 
+# auto-place beat-snapped transitions and render a loudnorm + auto-ducked mix:
+foley-forge analyze myclip.mp4 --transitions --transition-style alternate --beat-snap --enhance -o out/
+
+# or finish any mix directly (two-pass -14 LUFS loudnorm + sidechain auto-ducking):
+foley-forge enhance sfx_bed.wav --voice speech.wav --mix-voice -o master.wav
+foley-forge enhance sfx_bed.wav --voice speech.wav --dry-run --json
+
 # open out/drop.xml in DaVinci Resolve / Premiere, or out/drop.fcpxml in Final Cut.
 # read out/scene_narrative.md to see what it detected and why.
 ```
@@ -138,8 +145,9 @@ silence trimming & jump-cuts, and beat-synced SFX.
 
 ## Status
 
-**v0.1 — alpha.** The full pipeline runs end-to-end offline via the `mock` backend and emits valid
-xmeml/FCPXML/EDL. Real VLM backends work against a configured server. See [`CHANGELOG.md`](CHANGELOG.md).
+**v0.2 — finish the mix.** Full offline pipeline (ingest → scenes → beat-snapped transitions → matched SFX →
+xmeml/FCPXML/EDL) plus two-pass `loudnorm` and `sidechaincompress` auto-ducking via `foley-forge enhance`.
+Real VLM backends work against a configured server. See [`CHANGELOG.md`](CHANGELOG.md).
 
 ## License
 

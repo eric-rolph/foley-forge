@@ -15,13 +15,15 @@ either sharpens that core or extends it into a broader "automated editing" assis
 - [x] Timestamped scene narrative (`.md` / `.json`) + license-provenance `CREDITS.md`
 - [x] CC0 synthetic starter SFX pack
 
-## v0.2 — finish the mix (highest synergy)
-- [ ] **Loudness normalization + auto-ducking** — `ffmpeg loudnorm` (two-pass → −14 LUFS, −1 dBTP) then
-      `sidechaincompress` to duck SFX/music under the speech track. *(command builder already in
-      `enhance/loudness.py`; wire an `enhance` CLI step + render.)*
-- [ ] **Scene-cue transitions** — auto-place whooshes/risers on detected cuts, beat-aware. *(reuses scenes)*
-- [ ] **Beat detection** — `librosa.beat.beat_track` to snap cues/cuts to musical beats. *(scaffold in `enhance/beats.py`)*
-- [ ] Interactive review TUI/GUI: accept / reject / swap each cue before export
+## v0.2 — finish the mix (shipped)
+- [x] **Loudness normalization + auto-ducking** — `ffmpeg loudnorm` (two-pass → −14 LUFS, −1 dBTP) then
+      `sidechaincompress` to duck SFX/music under the speech track. *(wired via `foley-forge enhance` with
+      `--dry-run` / `--json` filtergraph inspection + `analyze --enhance` mix render.)*
+- [x] **Scene-cue transitions** — auto-place whooshes/risers on detected cuts, beat-aware (`--transitions`,
+      `--transition-style whoosh|riser|alternate`). *(reuses scenes + CC0 starter `riser.wav`)*
+- [x] **Beat detection** — `librosa.beat.beat_track` (plus numpy autocorrelation fallback) to snap cues/cuts
+      to musical beats (`--beat-snap`, `--beat-window`).
+- [ ] Interactive review TUI/GUI: accept / reject / swap each cue before export *(deferred)*
 
 ## v0.3 — the talking-head toolkit
 - [ ] **Captions / subtitles** — `whisper.cpp` (CPU) / `faster-whisper` (GPU) → burn-in or SRT

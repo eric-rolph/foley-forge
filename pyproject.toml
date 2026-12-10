@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "foley-forge"
-version = "0.1.0"
+version = "0.2.0"
 description = "Auto-foley for video editors: on-device VLM scene narration that detects on-screen physical interactions and drops matched sound effects onto an editor timeline (FCPXML / FCP7 XML / EDL)."
 readme = "README.md"
 requires-python = ">=3.11"
