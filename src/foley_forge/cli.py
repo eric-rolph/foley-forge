@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 from pathlib import Path
 
 import typer
@@ -257,6 +259,473 @@ def enhance(
         in_i = res.measured.get("input_i", "?")
         parts.append(f"loudnorm ({in_i} -> {target_i} LUFS, {target_tp} dBTP)")
     console.print(f"[green]done[/] {' · '.join(parts)} -> {res.output_path}")
+
+
+@app.command()
+def captions(
+    input: Path = typer.Argument(
+        ...,
+        help="Input video or audio file to caption.",
+    ),
+    out: Path | None = typer.Option(
+        None, "--out", "-o",
+        help="Subtitle output path (default: INPUT.<format>).",
+    ),
+    fmt: str = typer.Option(
+        "srt", "--format", "-f",
+        help="Subtitle format: srt | vtt.",
+    ),
+    burn_in: bool = typer.Option(
+        False, "--burn-in/--no-burn-in",
+        help="Hardcode (burn in) generated subtitles onto video via ffmpeg.",
+    ),
+    burn_in_out: Path | None = typer.Option(
+        None, "--burn-in-out",
+        help="Output video path when --burn-in is enabled (default: INPUT_captioned.EXT).",
+    ),
+    transcript_out: Path | None = typer.Option(
+        None, "--transcript-out",
+        help="Optional JSON path to save word-level timestamps (for cut-fillers --transcript).",
+    ),
+    backend: str = typer.Option(
+        "auto", "--backend", "-b",
+        help="Transcription backend: auto | faster-whisper | mock.",
+    ),
+    language: str | None = typer.Option(
+        "en", "--language",
+        help="Language hint for transcription (e.g. 'en').",
+    ),
+    model: str = typer.Option(
+        "base", "--model",
+        help="Whisper model size for faster-whisper (e.g. tiny, base, small, medium).",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run",
+        help="Inspect transcription plan, subtitle output, and burn-in command without writing files or running ffmpeg.",
+    ),
+    json_output: bool = typer.Option(
+        False, "--json",
+        help="Print the caption plan / result as JSON.",
+    ),
+):
+    """Generate SRT/WebVTT captions from VIDEO/AUDIO (and optionally burn them in)."""
+    from .talking_head.captions import (
+        VALID_CAPTION_FORMATS,
+        build_burn_in_cmd,
+        format_srt,
+        format_vtt,
+        resolve_transcription_backend,
+        run_burn_in,
+        save_transcript,
+        transcribe,
+        write_captions,
+    )
+
+    norm_fmt = fmt.strip().lower().lstrip(".")
+    if norm_fmt not in VALID_CAPTION_FORMATS:
+        console.print(
+            f"[red]invalid caption format:[/] {escape(fmt)} "
+            f"(choose from {', '.join(VALID_CAPTION_FORMATS)})"
+        )
+        raise typer.Exit(code=2)
+
+    try:
+        chosen_backend = resolve_transcription_backend(backend)
+    except (ValueError, RuntimeError) as e:
+        console.print(f"[red]captions error:[/] {escape(str(e))}")
+        raise typer.Exit(code=2) from e
+
+    if not dry_run and not input.exists():
+        console.print(f"[red]input not found:[/] {escape(str(input))}")
+        raise typer.Exit(code=2)
+
+    sub_path = out or input.with_suffix(f".{norm_fmt}")
+    burn_path = (
+        (burn_in_out or input.with_name(f"{input.stem}_captioned{input.suffix or '.mp4'}"))
+        if burn_in
+        else None
+    )
+    burn_cmd = (
+        build_burn_in_cmd(str(input), str(sub_path), str(burn_path))
+        if burn_path is not None
+        else []
+    )
+
+    run_backend = "mock" if (dry_run and not input.exists() and backend.strip().lower() == "auto") else chosen_backend
+    try:
+        result = transcribe(
+            str(input),
+            backend=run_backend,
+            language=language,
+            model_size=model,
+        )
+    except (ValueError, RuntimeError) as e:
+        console.print(f"[red]captions error:[/] {escape(str(e))}")
+        raise typer.Exit(code=2) from e
+
+    rendered = format_srt(result) if norm_fmt == "srt" else format_vtt(result)
+
+    executed = False
+    burned_in = False
+    if not dry_run:
+        write_captions(result, sub_path, fmt=norm_fmt)
+        if transcript_out is not None:
+            save_transcript(result, transcript_out)
+        executed = True
+        if burn_path is not None:
+            if not shutil.which("ffmpeg"):
+                console.print(
+                    "[red]ffmpeg error:[/] ffmpeg not found on PATH. "
+                    "Install ffmpeg (https://ffmpeg.org) and retry."
+                )
+                raise typer.Exit(code=2)
+            burned_in = run_burn_in(str(input), str(sub_path), str(burn_path))
+            if not burned_in:
+                console.print(f"[red]captions burn-in failed[/] -> {escape(str(burn_path))}")
+                raise typer.Exit(code=1)
+
+    payload = {
+        "executed": executed,
+        "success": True,
+        "backend": result.backend,
+        "format": norm_fmt,
+        "subtitle_path": str(sub_path),
+        "transcript_path": str(transcript_out) if transcript_out is not None else None,
+        "segment_count": len(result.segments),
+        "word_count": len(result.words),
+        "burn_in": burn_in,
+        "burned_in": burned_in,
+        "burn_in_output": str(burn_path) if burn_path is not None else None,
+        "burn_in_command": burn_cmd,
+        "transcript": result.to_dict(),
+    }
+
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    if dry_run:
+        console.print(
+            f"[bold]Captions plan (dry-run)[/] · backend=[cyan]{result.backend}[/] "
+            f"· format=[cyan]{norm_fmt}[/] · {len(result.segments)} segment(s) -> {sub_path}"
+        )
+        if rendered:
+            preview = "\n".join(rendered.splitlines()[:10])
+            typer.echo(f"\n{preview}")
+        if burn_cmd:
+            typer.echo(f"\nburn-in command: {' '.join(burn_cmd)}")
+        return
+
+    msg = f"[green]done[/] {len(result.segments)} caption(s) ({result.backend}) -> {sub_path}"
+    if burn_path is not None:
+        msg += f" · burned-in -> {burn_path}"
+    console.print(msg)
+
+
+@app.command("trim-silence")
+def trim_silence(
+    input: Path = typer.Argument(
+        ...,
+        help="Input WAV audio or video file to trim dead air from.",
+    ),
+    out: Path | None = typer.Option(
+        None, "--out", "-o",
+        help="Output trimmed media path (default: INPUT_trimmed.EXT).",
+    ),
+    threshold_db: float = typer.Option(
+        -35.0, "--threshold-db",
+        help="RMS speech-activity threshold in dBFS (default: -35.0).",
+    ),
+    min_silence: float = typer.Option(
+        0.4, "--min-silence",
+        help="Minimum silence gap in seconds required to split speech (default: 0.4).",
+    ),
+    margin: float = typer.Option(
+        0.1, "--margin",
+        help="Padding kept around each speech span in seconds (default: 0.1).",
+    ),
+    edl: Path | None = typer.Option(
+        None, "--edl",
+        help="Optional CMX3600 EDL path to export the keep-span cut list.",
+    ),
+    fps: float = typer.Option(
+        30.0, "--fps",
+        help="Frame rate used for optional EDL export (default: 30.0).",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run",
+        help="Detect/plan jump-cuts and inspect the ffmpeg command without writing media.",
+    ),
+    json_output: bool = typer.Option(
+        False, "--json",
+        help="Print the silence-trim plan / result as JSON.",
+    ),
+):
+    """Detect silence / dead air and trim via ffmpeg jump-cuts (or export an EDL)."""
+    from .ingest import FFmpegNotFound, extract_audio
+    from .talking_head.silence import (
+        TimeSpan,
+        build_silence_trim_plan,
+        detect_speech_spans,
+        get_wav_duration,
+        run_jump_cut,
+        write_spans_edl,
+    )
+
+    if min_silence < 0:
+        console.print(f"[red]trim-silence error:[/] min-silence must be >= 0, got {min_silence}")
+        raise typer.Exit(code=2)
+    if margin < 0:
+        console.print(f"[red]trim-silence error:[/] margin must be >= 0, got {margin}")
+        raise typer.Exit(code=2)
+    if fps <= 0:
+        console.print(f"[red]trim-silence error:[/] fps must be > 0, got {fps}")
+        raise typer.Exit(code=2)
+
+    out_path = out or input.with_name(f"{input.stem}_trimmed{input.suffix or '.wav'}")
+
+    if not dry_run and not input.exists():
+        console.print(f"[red]input not found:[/] {escape(str(input))}")
+        raise typer.Exit(code=2)
+
+    placeholder = False
+    if input.exists():
+        if input.suffix.lower() == ".wav":
+            duration = get_wav_duration(input)
+            speech_spans = detect_speech_spans(
+                input,
+                threshold_db=threshold_db,
+                min_silence=min_silence,
+            )
+        else:
+            try:
+                with tempfile.TemporaryDirectory(prefix="foley_silence_") as tmpdir:
+                    tmp_wav = Path(tmpdir) / "audio.wav"
+                    extracted = extract_audio(str(input), str(tmp_wav), sample_rate=16000)
+                    if not extracted:
+                        console.print(f"[red]trim-silence error:[/] no audio stream in {escape(str(input))}")
+                        raise typer.Exit(code=2)
+                    duration = get_wav_duration(extracted)
+                    speech_spans = detect_speech_spans(
+                        extracted,
+                        threshold_db=threshold_db,
+                        min_silence=min_silence,
+                    )
+            except FFmpegNotFound as e:
+                console.print(f"[red]ffmpeg error:[/] {e}")
+                raise typer.Exit(code=2) from e
+    else:
+        # Offline dry-run without media on disk: produce a deterministic example plan.
+        placeholder = True
+        duration = 10.0
+        speech_spans = [
+            TimeSpan(start=0.5, end=4.0, label="speech"),
+            TimeSpan(start=6.0, end=9.5, label="speech"),
+        ]
+
+    plan = build_silence_trim_plan(
+        str(input),
+        str(out_path),
+        speech_spans,
+        duration,
+        threshold_db=threshold_db,
+        min_silence=min_silence,
+        margin=margin,
+    )
+
+    executed = False
+    edl_written: str | None = None
+    if not dry_run:
+        if edl is not None:
+            write_spans_edl(plan.keep_spans, input, edl, fps=fps)
+            edl_written = str(edl)
+        if plan.keep_spans:
+            if not shutil.which("ffmpeg"):
+                console.print(
+                    "[red]ffmpeg error:[/] ffmpeg not found on PATH. "
+                    "Install ffmpeg (https://ffmpeg.org) and retry."
+                )
+                raise typer.Exit(code=2)
+            ok = run_jump_cut(str(input), str(out_path), plan.keep_spans)
+            if not ok:
+                console.print(f"[red]trim-silence failed[/] -> {escape(str(out_path))}")
+                raise typer.Exit(code=1)
+            executed = True
+
+    payload = {
+        "executed": executed,
+        "success": True,
+        "placeholder": placeholder,
+        "edl_path": edl_written or (str(edl) if edl is not None else None),
+        "plan": plan.to_dict(),
+    }
+
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    if dry_run:
+        console.print(f"[bold]Trim-silence plan (dry-run)[/] · {plan.summary()}")
+        for idx, sp in enumerate(plan.keep_spans, start=1):
+            typer.echo(f"  keep[{idx}]: {sp.start:.3f}s -> {sp.end:.3f}s ({sp.duration:.3f}s)")
+        if plan.filtergraph:
+            typer.echo(f"  filtergraph: {plan.filtergraph}")
+        if plan.command:
+            typer.echo(f"  command:     {' '.join(plan.command)}")
+        return
+
+    if not plan.keep_spans:
+        console.print("[yellow]no active speech detected[/] · nothing to trim")
+        return
+
+    msg = f"[green]done[/] {plan.summary()} -> {out_path}"
+    if edl_written:
+        msg += f" · EDL -> {edl_written}"
+    console.print(msg)
+
+
+@app.command("cut-fillers")
+def cut_fillers(
+    input: Path = typer.Argument(
+        ...,
+        help="Input audio or video file to remove filler words from.",
+    ),
+    transcript: Path | None = typer.Option(
+        None, "--transcript", "-t",
+        help="Path to word-timestamp transcript JSON (or SRT/VTT). If omitted, transcribes automatically.",
+    ),
+    out: Path | None = typer.Option(
+        None, "--out", "-o",
+        help="Output cleaned media path (default: INPUT_clean.EXT).",
+    ),
+    margin: float = typer.Option(
+        0.03, "--margin",
+        help="Cut margin around each filler word in seconds, clamped against neighboring words (default: 0.03).",
+    ),
+    lexicon: str | None = typer.Option(
+        None, "--lexicon",
+        help="Optional comma-separated custom filler words/phrases (replaces default lexicon).",
+    ),
+    backend: str = typer.Option(
+        "auto", "--backend", "-b",
+        help="Transcription backend when --transcript is omitted: auto | faster-whisper | mock.",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run",
+        help="Detect fillers and inspect the cut plan & ffmpeg command without executing.",
+    ),
+    json_output: bool = typer.Option(
+        False, "--json",
+        help="Print the filler cut plan / result as JSON.",
+    ),
+):
+    """Detect and cut verbal fillers (um, uh, you know, i mean, ...) using word timestamps."""
+    from .talking_head.captions import (
+        load_transcript,
+        resolve_transcription_backend,
+        transcribe,
+    )
+    from .talking_head.fillers import build_filler_cut_plan, run_remove_fillers
+    from .talking_head.silence import get_wav_duration
+
+    if margin < 0:
+        console.print(f"[red]cut-fillers error:[/] margin must be >= 0, got {margin}")
+        raise typer.Exit(code=2)
+
+    out_path = out or input.with_name(f"{input.stem}_clean{input.suffix or '.wav'}")
+
+    if not dry_run and not input.exists():
+        console.print(f"[red]input not found:[/] {escape(str(input))}")
+        raise typer.Exit(code=2)
+
+    if transcript is not None:
+        try:
+            tr = load_transcript(transcript)
+        except (FileNotFoundError, ValueError, json.JSONDecodeError) as e:
+            console.print(f"[red]transcript error:[/] {escape(str(e))}")
+            raise typer.Exit(code=2) from e
+    else:
+        try:
+            chosen_backend = resolve_transcription_backend(backend)
+            run_backend = (
+                "mock"
+                if (dry_run and not input.exists() and backend.strip().lower() == "auto")
+                else chosen_backend
+            )
+            tr = transcribe(str(input), backend=run_backend)
+        except (ValueError, RuntimeError) as e:
+            console.print(f"[red]cut-fillers error:[/] {escape(str(e))}")
+            raise typer.Exit(code=2) from e
+
+    custom_lexicon = (
+        [item.strip() for item in lexicon.split(",") if item.strip()]
+        if lexicon is not None
+        else None
+    )
+
+    duration = tr.duration
+    if input.exists() and input.suffix.lower() == ".wav":
+        duration = max(duration, get_wav_duration(input))
+    if duration <= 0.0 and tr.words:
+        duration = max(w.end for w in tr.words)
+
+    plan = build_filler_cut_plan(
+        str(input),
+        str(out_path),
+        tr,
+        lexicon=custom_lexicon,
+        margin=margin,
+        duration=duration if duration > 0 else None,
+    )
+
+    executed = False
+    if not dry_run and plan.fillers and plan.keep_spans:
+        if not shutil.which("ffmpeg"):
+            console.print(
+                "[red]ffmpeg error:[/] ffmpeg not found on PATH. "
+                "Install ffmpeg (https://ffmpeg.org) and retry."
+            )
+            raise typer.Exit(code=2)
+        ok = run_remove_fillers(
+            str(input),
+            str(out_path),
+            plan.fillers,
+            duration=plan.duration,
+        )
+        if not ok:
+            console.print(f"[red]cut-fillers failed[/] -> {escape(str(out_path))}")
+            raise typer.Exit(code=1)
+        executed = True
+
+    payload = {
+        "executed": executed,
+        "success": True,
+        "transcript_source": str(transcript) if transcript is not None else tr.backend,
+        "plan": plan.to_dict(),
+    }
+
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    if dry_run:
+        console.print(f"[bold]Cut-fillers plan (dry-run)[/] · {plan.summary()}")
+        for idx, fl in enumerate(plan.fillers, start=1):
+            typer.echo(
+                f"  filler[{idx}]: '{fl.text}' {fl.start:.3f}s-{fl.end:.3f}s "
+                f"(cut {fl.cut_start:.3f}s-{fl.cut_end:.3f}s)"
+            )
+        if plan.filtergraph:
+            typer.echo(f"  filtergraph: {plan.filtergraph}")
+        if plan.command:
+            typer.echo(f"  command:     {' '.join(plan.command)}")
+        return
+
+    if not plan.fillers:
+        console.print(f"[green]done[/] {plan.summary()}")
+        return
+
+    console.print(f"[green]done[/] {plan.summary()} -> {out_path}")
 
 
 @app.command()
