@@ -219,6 +219,24 @@
       "url": "",
       "category": "foley",
       "duration": 0.28
+    },
+    {
+      "id": "riser",
+      "name": "Riser",
+      "file": "riser.wav",
+      "tags": [
+        "riser",
+        "swell",
+        "build",
+        "transition",
+        "whoosh"
+      ],
+      "license": "CC0-1.0",
+      "author": "foley-forge",
+      "source": "synthesized (scripts/generate_starter_sfx.py)",
+      "url": "",
+      "category": "transition",
+      "duration": 0.75
     }
   ]
 }

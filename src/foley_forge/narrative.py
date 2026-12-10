@@ -32,7 +32,9 @@ def _render_markdown(result: AnalysisResult) -> str:
         "",
         f"- **Duration:** {result.duration:.2f}s  ·  **fps:** {fps:.3f}  ·  "
         f"**{result.width}×{result.height}**",
-        f"- **Backend:** `{result.backend}`  ·  **onsets detected:** {len(result.onsets)}",
+        f"- **Backend:** `{result.backend}`  ·  **onsets detected:** {len(result.onsets)}"
+        + (f"  ·  **cuts:** {len(result.cuts)}" if result.cuts else "")
+        + (f"  ·  **beats:** {len(result.beats)}" if result.beats else ""),
         f"- **Cues placed:** {sum(1 for c in result.cues if c.sfx)} / {len(result.cues)}",
         "",
         "## Sound cues",

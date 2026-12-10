@@ -139,6 +139,8 @@ class AnalysisResult:
     backend: str
     observations: list[SceneObservation] = field(default_factory=list)
     onsets: list[float] = field(default_factory=list)
+    cuts: list[float] = field(default_factory=list)
+    beats: list[float] = field(default_factory=list)
     cues: list[Cue] = field(default_factory=list)
     timeline: Timeline | None = None
 
@@ -151,6 +153,8 @@ class AnalysisResult:
             "backend": self.backend,
             "observations": [o.to_dict() for o in self.observations],
             "onsets": self.onsets,
+            "cuts": self.cuts,
+            "beats": self.beats,
             "cues": [c.to_dict() for c in self.cues],
         }
 

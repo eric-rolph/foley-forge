@@ -121,6 +121,19 @@ def knock(dur: float = 0.28) -> np.ndarray:
     return _norm(y)
 
 
+def riser(dur: float = 0.75) -> np.ndarray:
+    t = _t(dur)
+    n = len(t)
+    progress = t / max(dur, 1e-6)
+    # Exponential swell envelope with a quick clean tail so cuts don't click.
+    env = (progress ** 2.2) * np.minimum(1.0, (1.0 - progress) * 25.0)
+    # Rising pitch sweep (120 Hz -> 880 Hz) blended with filtered noise.
+    phase = 2 * np.pi * (120.0 * t + 0.5 * (880.0 - 120.0) * (t ** 2) / max(dur, 1e-6))
+    sweep = np.sin(phase) * 0.45
+    noise = np.convolve(rng.standard_normal(n), np.ones(8) / 8, mode="same") * 0.65
+    return _norm((sweep + noise) * env, 0.75)
+
+
 # id, display name, generator, tags, category
 SOUNDS = [
     ("whoosh_soft", "Whoosh (soft)", lambda: whoosh(0.55),
@@ -147,6 +160,8 @@ SOUNDS = [
      ["clap", "applause", "hands", "cheer", "crowd"], "foley"),
     ("knock", "Knock", lambda: knock(),
      ["door", "knock", "rap"], "foley"),
+    ("riser", "Riser", lambda: riser(),
+     ["riser", "swell", "build", "transition", "whoosh"], "transition"),
 ]
 
 

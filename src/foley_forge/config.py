@@ -34,6 +34,22 @@ class Config:
     audio_role: str = "effects"
     # sfx
     sfx_libraries: list[str] = field(default_factory=list)
+    # transitions & beats (v0.2)
+    scene_transitions: bool = False
+    transition_style: str = "whoosh"       # whoosh | riser | alternate
+    transition_min_gap: float = 0.5
+    transition_lead_in: float = 0.0
+    beat_snap: bool = False
+    beat_window: float = 0.12
+    # enhance / mix finishing (v0.2)
+    enhance_audio: bool = False
+    target_lufs: float = -14.0
+    target_tp: float = -1.0
+    target_lra: float = 11.0
+    duck_threshold: float = 0.03
+    duck_ratio: float = 8.0
+    duck_attack: float = 20.0
+    duck_release: float = 300.0
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> Config:
@@ -72,4 +88,24 @@ class Config:
 
         sfx = data.get("sfx", {})
         cfg.sfx_libraries = list(sfx.get("libraries", cfg.sfx_libraries))
+
+        tr = data.get("transitions", {})
+        cfg.scene_transitions = bool(tr.get("enabled", cfg.scene_transitions))
+        cfg.transition_style = str(tr.get("style", cfg.transition_style))
+        cfg.transition_min_gap = float(tr.get("min_gap", cfg.transition_min_gap))
+        cfg.transition_lead_in = float(tr.get("lead_in", cfg.transition_lead_in))
+
+        bt = data.get("beats", {})
+        cfg.beat_snap = bool(bt.get("snap", cfg.beat_snap))
+        cfg.beat_window = float(bt.get("window", cfg.beat_window))
+
+        en = data.get("enhance", {})
+        cfg.enhance_audio = bool(en.get("enabled", cfg.enhance_audio))
+        cfg.target_lufs = float(en.get("target_lufs", cfg.target_lufs))
+        cfg.target_tp = float(en.get("target_tp", cfg.target_tp))
+        cfg.target_lra = float(en.get("target_lra", cfg.target_lra))
+        cfg.duck_threshold = float(en.get("duck_threshold", cfg.duck_threshold))
+        cfg.duck_ratio = float(en.get("duck_ratio", cfg.duck_ratio))
+        cfg.duck_attack = float(en.get("duck_attack", cfg.duck_attack))
+        cfg.duck_release = float(en.get("duck_release", cfg.duck_release))
         return cfg

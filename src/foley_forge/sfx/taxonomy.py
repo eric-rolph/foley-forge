@@ -46,6 +46,8 @@ EVENTS: dict[str, Event] = {
               ("splash", "splashes", "dives into", "pouring water", "water splash")),
         Event("whoosh", ("whoosh", "swipe", "transition"),
               ("whoosh", "swipe", "fast movement", "transition", "swing", "swings", "quick motion")),
+        Event("riser", ("riser", "swell", "build", "transition", "whoosh"),
+              ("riser", "swell", "buildup", "build up", "tension rise")),
         Event("object_drop", ("drop", "thud", "object", "fall"),
               ("drop", "drops", "falls", "fell", "thud", "sets down", "puts down")),
         Event("gunshot", ("gun", "gunshot", "shot"),

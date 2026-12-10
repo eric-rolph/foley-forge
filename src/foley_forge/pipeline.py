@@ -29,21 +29,49 @@ def fuse(
     observations: list[SceneObservation],
     onsets: list[float],
     config: Config,
+    beats: list[float] | None = None,
+    cuts: list[float] | None = None,
 ) -> list[Cue]:
-    """Turn per-frame interactions into deduplicated, onset-snapped cues."""
+    """Turn per-frame interactions into deduplicated, onset/beat-snapped cues.
+
+    When ``config.scene_transitions`` is enabled and ``cuts`` are supplied,
+    automatically adds whoosh/riser transitions on detected scene cuts
+    (optionally snapped to musical ``beats`` when ``config.beat_snap`` is True).
+    """
+    from .enhance.beats import snap_time_to_beat
+    from .enhance.transitions import build_scene_transition_cues
+
+    beats_list = list(beats) if beats else []
     raw: list[Cue] = []
     for obs in observations:
         for inter in obs.interactions:
             if inter.confidence < config.min_confidence:
                 continue
             t_snap, snapped = _snap(obs.t, onsets, config.snap_window)
+            source = "vlm+onset" if snapped else "vlm"
+            if config.beat_snap and beats_list:
+                t_beat, beat_snapped = snap_time_to_beat(t_snap, beats_list, config.beat_window)
+                if beat_snapped:
+                    t_snap = t_beat
+                    source = f"{source}+beat"
             raw.append(Cue(
                 t=t_snap,
                 event=inter.label,
                 confidence=inter.confidence,
-                source="vlm+onset" if snapped else "vlm",
+                source=source,
                 description=(inter.raw or obs.description)[:160],
             ))
+
+    if config.scene_transitions and cuts:
+        raw.extend(build_scene_transition_cues(
+            cuts,
+            beats=beats_list if config.beat_snap else None,
+            style=config.transition_style,
+            beat_window=config.beat_window,
+            snap_beats=config.beat_snap,
+            min_cut_gap=config.transition_min_gap,
+            lead_in=config.transition_lead_in,
+        ))
 
     # Non-max suppression: accept cues in priority order (specific before generic,
     # then higher confidence), keeping a cue only if it is >= min_gap from every
@@ -106,20 +134,25 @@ def analyze(video_path: str, config: Config, outdir: str | Path) -> AnalysisResu
     info = probe(video_path)
 
     onsets: list[float] = []
+    beats: list[float] = []
     if info.has_audio:
         wav = extract_audio(video_path, str(outdir / "_audio.wav"))
         if wav:
             from .audio import detect_onsets
             onsets = detect_onsets(wav)
+            if config.beat_snap:
+                from .enhance.beats import detect_beats
+                beats = detect_beats(wav)
 
-    cuts = detect_scenes(video_path, config.scene_threshold) if config.include_cuts else []
+    need_cuts = config.include_cuts or config.scene_transitions
+    cuts = detect_scenes(video_path, config.scene_threshold) if need_cuts else []
     frames = sample_frames(
         info, config.sample_fps, config.max_frames, config.include_cuts, cuts)
 
     backend = get_backend(config.backend, config.backend_config)
     observations = backend.caption_frames(frames)
 
-    cues = fuse(observations, onsets, config)
+    cues = fuse(observations, onsets, config, beats=beats, cuts=cuts)
 
     library = load_library(config)
     for cue in cues:
@@ -136,6 +169,8 @@ def analyze(video_path: str, config: Config, outdir: str | Path) -> AnalysisResu
         backend=config.backend,
         observations=observations,
         onsets=onsets,
+        cuts=cuts,
+        beats=beats,
         cues=cues,
         timeline=timeline,
     )
@@ -143,7 +178,7 @@ def analyze(video_path: str, config: Config, outdir: str | Path) -> AnalysisResu
 
 
 def run(video_path: str, config: Config, outdir: str | Path) -> dict:
-    """Full run: analyze, then write narrative, credits, and timeline exports."""
+    """Full run: analyze, write narrative/credits/exports, and optionally enhance audio."""
     from .narrative import write_credits, write_narrative
 
     outdir = Path(outdir)
@@ -156,7 +191,7 @@ def run(video_path: str, config: Config, outdir: str | Path) -> dict:
         audio_role=config.audio_role,
     )
     placed = sum(1 for c in result.cues if c.sfx)
-    return {
+    summary: dict = {
         "result": result,
         "narrative": narrative_paths,
         "credits": credits_path,
@@ -164,4 +199,45 @@ def run(video_path: str, config: Config, outdir: str | Path) -> dict:
         "cues": len(result.cues),
         "placed": placed,
         "onsets": len(result.onsets),
+        "cuts": len(result.cuts),
+        "beats": len(result.beats),
     }
+
+    if config.enhance_audio:
+        from .enhance.loudness import render_sfx_stem, run_enhance
+
+        wav_path = outdir / "_audio.wav"
+        mix_out = outdir / "enhanced_mix.wav"
+        if wav_path.exists():
+            stem_path = (
+                render_sfx_stem(result.timeline, str(outdir / "_sfx_stem.wav"))
+                if result.timeline and result.timeline.audio_clips
+                else None
+            )
+            if stem_path:
+                enh = run_enhance(
+                    stem_path,
+                    str(mix_out),
+                    voice_path=str(wav_path),
+                    normalize=True,
+                    target_i=config.target_lufs,
+                    target_tp=config.target_tp,
+                    target_lra=config.target_lra,
+                    duck_threshold=config.duck_threshold,
+                    duck_ratio=config.duck_ratio,
+                    duck_attack=config.duck_attack,
+                    duck_release=config.duck_release,
+                    mix_voice=True,
+                )
+            else:
+                enh = run_enhance(
+                    str(wav_path),
+                    str(mix_out),
+                    normalize=True,
+                    target_i=config.target_lufs,
+                    target_tp=config.target_tp,
+                    target_lra=config.target_lra,
+                )
+            summary["enhance"] = enh.to_dict()
+
+    return summary

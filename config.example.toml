@@ -45,3 +45,23 @@ audio_role = "effects"                   # FCPXML audioRole for placed SFX
 libraries = []
 # NOTE: Freesound is not yet config-driven. FreesoundClient is a library-only helper
 # (see NOTICE.md); use `foley-forge index-sfx` to add downloaded sounds for now.
+
+[transitions]
+enabled = false        # auto-place whooshes/risers on detected scene cuts
+style = "whoosh"       # whoosh | riser | alternate
+min_gap = 0.5          # seconds: minimum gap between consecutive transition cues
+lead_in = 0.0          # optional pre-roll seconds before cut (riser defaults to 0.45s)
+
+[beats]
+snap = false           # detect musical beats and snap cues/cuts to the beat grid
+window = 0.12          # seconds: snap tolerance to nearest beat
+
+[enhance]
+enabled = false        # render an auto-ducked, loudnorm-normalized mix after analyze
+target_lufs = -14.0    # EBU R128 integrated loudness target (LUFS)
+target_tp = -1.0       # true peak ceiling (dBTP)
+target_lra = 11.0      # loudness range target (LU)
+duck_threshold = 0.03  # sidechaincompress threshold
+duck_ratio = 8.0       # sidechaincompress ratio
+duck_attack = 20.0     # sidechaincompress attack (ms)
+duck_release = 300.0   # sidechaincompress release (ms)
