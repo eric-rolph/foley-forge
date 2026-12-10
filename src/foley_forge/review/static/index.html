@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>foley-forge · Cue Review</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">FF</span>
+      <div>
+        <div class="brand-title">foley-forge <span class="brand-sub">Cue Review</span></div>
+        <div id="project-meta" class="project-meta">Loading timeline...</div>
+      </div>
+    </div>
+
+    <div class="stats-bar" id="stats-bar">
+      <span class="pill pill-accepted">Accepted: <strong id="stat-accepted">0</strong></span>
+      <span class="pill pill-pending">Pending: <strong id="stat-pending">0</strong></span>
+      <span class="pill pill-rejected">Rejected: <strong id="stat-rejected">0</strong></span>
+    </div>
+
+    <div class="export-controls">
+      <label class="sr-only" for="export-format">Export format</label>
+      <select id="export-format" class="select">
+        <option value="fcpxml">FCPXML v1.9 (.fcpxml)</option>
+        <option value="fcp7xml">FCP7 / Resolve XML (.xml)</option>
+        <option value="edl">CMX3600 EDL (.edl)</option>
+      </select>
+      <button id="btn-export" class="btn btn-primary">Export Accepted</button>
+    </div>
+  </header>
+
+  <section class="timeline-strip" aria-label="Visual Timeline">
+    <div class="timeline-header">
+      <span class="section-label">TIMELINE</span>
+      <div class="timeline-legend">
+        <span><i class="dot dot-accepted"></i>Accepted</span>
+        <span><i class="dot dot-pending"></i>Pending</span>
+        <span><i class="dot dot-rejected"></i>Rejected</span>
+        <span><i class="dot dot-cut"></i>Scene Cut</span>
+      </div>
+    </div>
+    <div id="timeline-track" class="timeline-track">
+      <div class="timeline-ruler" id="timeline-ruler"></div>
+      <div class="timeline-cuts" id="timeline-cuts"></div>
+      <div class="timeline-pins" id="timeline-pins"></div>
+    </div>
+  </section>
+
+  <main class="workspace">
+    <section class="pane pane-cues">
+      <div class="pane-header">
+        <div class="filter-group" id="filter-group">
+          <button class="filter-btn active" data-filter="all">All</button>
+          <button class="filter-btn" data-filter="accepted">Accepted</button>
+          <button class="filter-btn" data-filter="pending">Pending</button>
+          <button class="filter-btn" data-filter="rejected">Rejected</button>
+        </div>
+        <input id="cue-search" class="input input-sm" type="search" placeholder="Filter event or SFX..." />
+      </div>
+      <div id="cue-list" class="cue-list"></div>
+    </section>
+
+    <aside class="pane pane-inspector">
+      <div class="inspector-card" id="inspector">
+        <div class="inspector-empty" id="inspector-empty">
+          Select a cue from the list or timeline to audition, swap SFX, or tweak timing &amp; gain.
+        </div>
+
+        <div class="inspector-body hidden" id="inspector-body">
+          <div class="inspector-title-row">
+            <div>
+              <span class="badge" id="insp-event">event</span>
+              <span class="tc-readout" id="insp-tc">00:00:00:00</span>
+            </div>
+            <span class="status-tag" id="insp-status">accepted</span>
+          </div>
+
+          <p class="insp-desc" id="insp-desc"></p>
+
+          <div class="action-row">
+            <button id="btn-audition" class="btn btn-accent">&#9654; Audition SFX</button>
+            <button id="btn-accept" class="btn btn-accept">&#10003; Accept</button>
+            <button id="btn-reject" class="btn btn-reject">&#10005; Reject</button>
+          </div>
+
+          <div class="field-group">
+            <label for="insp-sfx-select">Assigned Sound Effect</label>
+            <div class="sfx-picker-row">
+              <select id="insp-sfx-select" class="select"></select>
+              <button id="btn-preview-catalog" class="btn btn-ghost" title="Preview selected catalog SFX">&#9654;</button>
+              <button id="btn-swap-sfx" class="btn btn-secondary">Swap</button>
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field-group">
+              <label for="insp-time">Cue Time (seconds)</label>
+              <div class="nudge-row">
+                <button class="btn btn-ghost btn-xs" data-nudge="-0.1">-0.1s</button>
+                <button class="btn btn-ghost btn-xs" data-nudge="-0.02">-20ms</button>
+                <input id="insp-time" class="input input-num" type="number" step="0.01" min="0" />
+                <button class="btn btn-ghost btn-xs" data-nudge="0.02">+20ms</button>
+                <button class="btn btn-ghost btn-xs" data-nudge="0.1">+0.1s</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="insp-gain">Gain (<span id="insp-gain-val">-6.0 dB</span>)</label>
+              <input id="insp-gain" class="range" type="range" min="-24" max="6" step="0.5" value="-6" />
+            </div>
+          </div>
+
+          <div class="shortcuts-hint">
+            Shortcuts: <kbd>Space</kbd> Audition &middot; <kbd>A</kbd> Accept &middot; <kbd>R</kbd> Reject &middot; <kbd>J</kbd>/<kbd>K</kbd> Next/Prev
+          </div>
+        </div>
+      </div>
+
+      <div class="scenes-card">
+        <div class="pane-header">
+          <span class="section-label">SCENE NARRATIVE</span>
+          <span class="muted" id="scene-count">0 observations</span>
+        </div>
+        <div id="scene-list" class="scene-list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <audio id="audio-player" preload="none"></audio>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

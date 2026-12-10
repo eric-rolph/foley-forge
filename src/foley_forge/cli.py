@@ -729,6 +729,314 @@ def cut_fillers(
 
 
 @app.command()
+def highlights(
+    input: Path = typer.Argument(
+        ...,
+        help="Input video or audio file to score and extract highlight clips from.",
+    ),
+    out: Path = typer.Option(
+        Path("highlights"), "--out", "-o",
+        help="Output directory for extracted highlight clips and optional EDL.",
+    ),
+    min_dur: float = typer.Option(
+        15.0, "--min-dur",
+        help="Minimum highlight clip duration in seconds (default: 15.0).",
+    ),
+    max_dur: float = typer.Option(
+        60.0, "--max-dur",
+        help="Maximum highlight clip duration in seconds (default: 60.0).",
+    ),
+    max_clips: int = typer.Option(
+        5, "--max-clips",
+        help="Maximum number of non-overlapping highlight clips (default: 5).",
+    ),
+    vertical: bool = typer.Option(
+        False, "--vertical/--landscape",
+        help="Center-crop extracted video clips to 9:16 vertical (1080x1920).",
+    ),
+    transcript: Path | None = typer.Option(
+        None, "--transcript", "-t",
+        help="Optional transcript JSON/SRT/VTT or scene_narrative.json for narrative scoring.",
+    ),
+    edl: Path | None = typer.Option(
+        None, "--edl",
+        help="Optional CMX3600 EDL path to export the ranked highlight reel.",
+    ),
+    fps: float = typer.Option(
+        30.0, "--fps",
+        help="Frame rate used for EDL export when not probed from video (default: 30.0).",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run",
+        help="Score highlights and inspect ffmpeg commands without writing media.",
+    ),
+    json_output: bool = typer.Option(
+        False, "--json",
+        help="Print ranked highlights and extraction plan as JSON.",
+    ),
+):
+    """Score and extract ranked Highlight / Shorts clips (with optional 9:16 crop & EDL)."""
+    from .ingest import FFmpegNotFound, extract_audio, probe
+    from .repurpose.highlights import (
+        SceneCut,
+        build_highlight_plan,
+        load_highlights_context,
+        run_highlight_extract,
+        score_highlights,
+        write_highlights_edl,
+    )
+    from .sampling import detect_scenes
+    from .talking_head.captions import CaptionSegment, TranscriptResult
+    from .talking_head.silence import get_wav_duration
+
+    if min_dur <= 0:
+        console.print(f"[red]highlights error:[/] min-dur must be > 0, got {min_dur}")
+        raise typer.Exit(code=2)
+    if max_dur < min_dur:
+        console.print(
+            f"[red]highlights error:[/] max-dur ({max_dur}) must be >= min-dur ({min_dur})"
+        )
+        raise typer.Exit(code=2)
+    if max_clips < 1:
+        console.print(f"[red]highlights error:[/] max-clips must be >= 1, got {max_clips}")
+        raise typer.Exit(code=2)
+    if fps <= 0:
+        console.print(f"[red]highlights error:[/] fps must be > 0, got {fps}")
+        raise typer.Exit(code=2)
+
+    if not dry_run and not input.exists():
+        console.print(f"[red]input not found:[/] {escape(str(input))}")
+        raise typer.Exit(code=2)
+
+    tr_result: TranscriptResult | None = None
+    ctx_cuts: list[SceneCut] = []
+    ctx_obs: list[dict] = []
+    if transcript is not None:
+        try:
+            tr_result, ctx_cuts, ctx_obs = load_highlights_context(transcript)
+        except (FileNotFoundError, ValueError, json.JSONDecodeError) as e:
+            console.print(f"[red]transcript error:[/] {escape(str(e))}")
+            raise typer.Exit(code=2) from e
+
+    placeholder = False
+    detected_cuts: list[SceneCut | float] = list(ctx_cuts)
+    onsets: list[float] | None = None
+    duration = 0.0
+    eff_fps = fps
+
+    if input.exists():
+        if input.suffix.lower() == ".wav":
+            duration = get_wav_duration(input)
+            clips = score_highlights(
+                duration=duration,
+                cuts=detected_cuts or None,
+                wav_path=input,
+                transcript=tr_result,
+                observations=ctx_obs or None,
+                min_dur=min_dur,
+                max_dur=max_dur,
+                max_clips=max_clips,
+            )
+        else:
+            try:
+                info = probe(str(input))
+                duration = info.duration
+                if info.fps and info.fps > 0:
+                    eff_fps = info.fps
+                if not detected_cuts:
+                    detected_cuts = detect_scenes(str(input))
+                if info.has_audio:
+                    with tempfile.TemporaryDirectory(prefix="foley_highlights_") as tmpdir:
+                        tmp_wav = Path(tmpdir) / "audio.wav"
+                        extracted = extract_audio(str(input), str(tmp_wav), sample_rate=16000)
+                        clips = score_highlights(
+                            duration=duration,
+                            cuts=detected_cuts or None,
+                            wav_path=extracted if extracted else None,
+                            transcript=tr_result,
+                            observations=ctx_obs or None,
+                            min_dur=min_dur,
+                            max_dur=max_dur,
+                            max_clips=max_clips,
+                        )
+                else:
+                    clips = score_highlights(
+                        duration=duration,
+                        cuts=detected_cuts or None,
+                        transcript=tr_result,
+                        observations=ctx_obs or None,
+                        min_dur=min_dur,
+                        max_dur=max_dur,
+                        max_clips=max_clips,
+                    )
+            except FFmpegNotFound as e:
+                console.print(f"[red]ffmpeg error:[/] {e}")
+                raise typer.Exit(code=2) from e
+    else:
+        # Offline dry-run without media on disk: deterministic placeholder scoring.
+        placeholder = True
+        duration = max(180.0, max_dur * 2.5)
+        if not detected_cuts:
+            detected_cuts = [
+                SceneCut(t=12.0), SceneCut(t=18.0), SceneCut(t=24.0), SceneCut(t=32.0),
+                SceneCut(t=74.0), SceneCut(t=82.0), SceneCut(t=91.0),
+                SceneCut(t=130.0), SceneCut(t=142.0),
+            ]
+        onsets = [
+            14.2, 15.0, 16.4, 18.1, 19.3, 21.0, 23.2, 25.5,
+            76.0, 78.2, 81.5, 84.0, 87.3,
+            132.5, 136.0,
+        ]
+        if tr_result is None and not ctx_obs:
+            tr_result = TranscriptResult(
+                segments=[
+                    CaptionSegment(
+                        start=12.0,
+                        end=34.0,
+                        text="Wait, here's the secret hack that makes this insane!",
+                    ),
+                    CaptionSegment(
+                        start=74.0,
+                        end=96.0,
+                        text="This pro tip is a huge game changer — watch closely!",
+                    ),
+                    CaptionSegment(
+                        start=130.0,
+                        end=150.0,
+                        text="Remember this important mistake before you export.",
+                    ),
+                ],
+                duration=duration,
+                backend="mock",
+            )
+        clips = score_highlights(
+            duration=duration,
+            cuts=detected_cuts,
+            onsets=onsets,
+            transcript=tr_result,
+            observations=ctx_obs or None,
+            min_dur=min_dur,
+            max_dur=max_dur,
+            max_clips=max_clips,
+        )
+
+    plan = build_highlight_plan(
+        input,
+        out,
+        clips,
+        duration,
+        min_dur=min_dur,
+        max_dur=max_dur,
+        max_clips=max_clips,
+        vertical=vertical,
+        edl_path=edl,
+    )
+
+    executed = False
+    edl_written: str | None = None
+    if not dry_run:
+        if edl is not None:
+            write_highlights_edl(plan.clips, input, edl, fps=eff_fps)
+            edl_written = str(edl)
+        if plan.clips:
+            if not shutil.which("ffmpeg"):
+                console.print(
+                    "[red]ffmpeg error:[/] ffmpeg not found on PATH. "
+                    "Install ffmpeg (https://ffmpeg.org) and retry."
+                )
+                raise typer.Exit(code=2)
+            for clip, out_file in zip(plan.clips, plan.output_files, strict=True):
+                ok = run_highlight_extract(input, out_file, clip, vertical=vertical)
+                if not ok:
+                    console.print(f"[red]highlights extract failed[/] -> {escape(out_file)}")
+                    raise typer.Exit(code=1)
+            executed = True
+
+    payload = {
+        "executed": executed,
+        "success": True,
+        "placeholder": placeholder,
+        "edl_path": edl_written or (str(edl) if edl is not None else None),
+        "plan": plan.to_dict(),
+    }
+
+    if json_output:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    if dry_run:
+        console.print(f"[bold]Highlights plan (dry-run)[/] · {plan.summary()}")
+        for idx, (clip, cmd) in enumerate(zip(plan.clips, plan.commands, strict=True), start=1):
+            reason_str = "; ".join(clip.reasons[:3])
+            typer.echo(
+                f"  #{idx} [{clip.start:.2f}s -> {clip.end:.2f}s] ({clip.duration:.2f}s) "
+                f"score={clip.score:.3f} · {reason_str}"
+            )
+            typer.echo(f"     cmd: {' '.join(cmd)}")
+        return
+
+    if not plan.clips:
+        console.print("[yellow]no highlight clips found[/] matching duration constraints")
+        return
+
+    msg = f"[green]done[/] {plan.summary()} -> {out}"
+    if edl_written:
+        msg += f" · EDL -> {edl_written}"
+    console.print(msg)
+
+
+@app.command()
+def review(
+    timeline_json: Path = typer.Argument(
+        ...,
+        exists=True,
+        dir_okay=False,
+        help="Path to scene_narrative.json or timeline JSON to review.",
+    ),
+    port: int = typer.Option(
+        8765, "--port", "-p",
+        help="Local HTTP port for the Cue Review UI (default: 8765).",
+    ),
+    host: str = typer.Option(
+        "127.0.0.1", "--host",
+        help="Local interface to bind (default: 127.0.0.1).",
+    ),
+    sfx_dir: Path | None = typer.Option(
+        None, "--sfx-dir",
+        help="Optional extra SFX library folder to serve alongside built-in starter SFX.",
+    ),
+    no_browser: bool = typer.Option(
+        False, "--no-browser",
+        help="Start the local server without opening a web browser.",
+    ),
+):
+    """Launch the local Interactive Cue Review Web UI for TIMELINE_JSON."""
+    from .review.server import serve_review
+
+    if sfx_dir is not None and not sfx_dir.exists():
+        console.print(f"[red]sfx-dir not found:[/] {escape(str(sfx_dir))}")
+        raise typer.Exit(code=2)
+
+    url = f"http://{host}:{port}"
+    console.print(
+        f"[bold]foley-forge review[/] · serving [cyan]{escape(timeline_json.name)}[/] at [bold]{url}[/] "
+        "(Ctrl+C to stop)"
+    )
+    try:
+        serve_review(
+            timeline_json,
+            host=host,
+            port=port,
+            sfx_dir=sfx_dir,
+            open_browser=not no_browser,
+            quiet=True,
+        )
+    except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as e:
+        console.print(f"[red]review error:[/] {escape(str(e))}")
+        raise typer.Exit(code=2) from e
+
+
+@app.command()
 def backends():
     """List caption backends and whether each can run right now."""
     table = Table(title="Caption backends", header_style="bold")
