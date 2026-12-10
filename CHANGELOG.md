@@ -3,6 +3,28 @@
 All notable changes to foley-forge are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this project uses semantic versioning.
 
+## [0.3.0] — 2026-12-10
+### Added
+- **Talking-Head Toolkit (`foley_forge.talking_head`)**: zero-required-heavyweight-dependency
+  modules for talking-head editing workflows, with optional `faster-whisper` integration and
+  offline mock / pure-NumPy fallbacks so CI and local tests pass without GPU or model downloads.
+- **Captions & subtitle burn-in (`foley-forge captions`)**: `WordTiming`, `CaptionSegment`, and
+  `TranscriptResult` dataclasses; pluggable transcription runner (`auto | faster-whisper | mock`);
+  standards-compliant **SRT** and **WebVTT** exporters (`format_srt`, `format_vtt`, `write_captions`);
+  word-timestamp JSON round-trip (`--transcript-out`); and cross-platform `ffmpeg` subtitle burn-in
+  (`--burn-in`, `build_burn_in_cmd`) with `--dry-run` and `--json`.
+- **Silence / dead-air trim & jump-cuts (`foley-forge trim-silence`)**: pure-NumPy RMS/VAD
+  speech-activity detector (`detect_speech_spans` with `--threshold-db`, `--min-silence`, `--margin`),
+  keep/cut span planner (`compute_keep_spans`), `ffmpeg` jump-cut trim+concat builder
+  (`build_jump_cut_cmd`), and CMX3600 EDL / `Timeline` span export (`--edl`).
+- **Filler-word removal (`foley-forge cut-fillers`)**: word-timestamp filler detector
+  (`detect_filler_spans`) supporting single-word (`um`, `uh`, `umm`, `uhh`, `er`, `ah`, ...) and
+  multi-word (`you know`, `i mean`, `uh huh`) fillers plus custom `--lexicon`, with margin clamping
+  against adjacent non-filler words, cut-plan summaries, and `ffmpeg` filler removal
+  (`build_remove_fillers_cmd`).
+- **Test coverage**: comprehensive unit, real-WAV, real-ffmpeg, and Typer CLI tests in
+  `tests/test_talking_head.py`.
+
 ## [0.2.0] — 2026-12-10
 ### Added
 - **`foley-forge enhance` CLI subcommand & mix-finishing runner**: two-pass EBU R128 `ffmpeg loudnorm`

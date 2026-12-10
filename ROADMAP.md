@@ -25,10 +25,15 @@ either sharpens that core or extends it into a broader "automated editing" assis
       to musical beats (`--beat-snap`, `--beat-window`).
 - [ ] Interactive review TUI/GUI: accept / reject / swap each cue before export *(deferred)*
 
-## v0.3 — the talking-head toolkit
-- [ ] **Captions / subtitles** — `whisper.cpp` (CPU) / `faster-whisper` (GPU) → burn-in or SRT
-- [ ] **Silence / dead-air trim + jump-cuts** — Silero VAD, auto-editor-style `--margin`
-- [ ] **Filler-word removal** — WhisperX word timestamps → cut `um`/`uh` spans
+## v0.3 — the talking-head toolkit (shipped)
+- [x] **Captions / subtitles** — pluggable `faster-whisper` / offline `mock` transcription runner →
+      standards-compliant SRT / WebVTT export + `ffmpeg` burn-in (`foley-forge captions`).
+- [x] **Silence / dead-air trim + jump-cuts** — pure-NumPy RMS/VAD speech-activity detector,
+      auto-editor-style `--margin`, `ffmpeg` jump-cut trimming, and CMX3600 EDL span export
+      (`foley-forge trim-silence`).
+- [x] **Filler-word removal** — word-timestamp filler detector (`um`, `uh`, `umm`, `uhh`, `er`, `ah`,
+      `you know`, `i mean`, custom `--lexicon`) with neighbor-safe margin clamping + `ffmpeg` cut
+      builder (`foley-forge cut-fillers`).
 
 ## v0.4 — repurposing
 - [ ] **Highlight / Shorts extraction** — scene + transcript scoring → candidate clips

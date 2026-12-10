@@ -61,6 +61,11 @@ foley-forge analyze myclip.mp4 --transitions --transition-style alternate --beat
 foley-forge enhance sfx_bed.wav --voice speech.wav --mix-voice -o master.wav
 foley-forge enhance sfx_bed.wav --voice speech.wav --dry-run --json
 
+# talking-head toolkit (captions, silence jump-cuts, filler-word removal):
+foley-forge captions talk.mp4 --format srt --burn-in --transcript-out transcript.json
+foley-forge trim-silence talk.mp4 --threshold-db -35 --min-silence 0.4 --margin 0.1 --edl trim.edl
+foley-forge cut-fillers talk.mp4 --transcript transcript.json --margin 0.03 --dry-run --json
+
 # open out/drop.xml in DaVinci Resolve / Premiere, or out/drop.fcpxml in Final Cut.
 # read out/scene_narrative.md to see what it detected and why.
 ```
@@ -145,9 +150,11 @@ silence trimming & jump-cuts, and beat-synced SFX.
 
 ## Status
 
-**v0.2 — finish the mix.** Full offline pipeline (ingest → scenes → beat-snapped transitions → matched SFX →
-xmeml/FCPXML/EDL) plus two-pass `loudnorm` and `sidechaincompress` auto-ducking via `foley-forge enhance`.
-Real VLM backends work against a configured server. See [`CHANGELOG.md`](CHANGELOG.md).
+**v0.3 — the talking-head toolkit.** Full offline pipeline (ingest → scenes → beat-snapped transitions →
+matched SFX → xmeml/FCPXML/EDL), two-pass `loudnorm` + `sidechaincompress` auto-ducking
+(`foley-forge enhance`), and the talking-head toolkit (`foley-forge captions`,
+`foley-forge trim-silence`, `foley-forge cut-fillers`). Real VLM and `faster-whisper` backends work when
+configured. See [`CHANGELOG.md`](CHANGELOG.md).
 
 ## License
 

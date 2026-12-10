@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "foley-forge"
-version = "0.2.0"
+version = "0.3.0"
 description = "Auto-foley for video editors: on-device VLM scene narration that detects on-screen physical interactions and drops matched sound effects onto an editor timeline (FCPXML / FCP7 XML / EDL)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -46,7 +46,7 @@ cloud = ["anthropic>=0.40"]        # Claude vision caption backend
 otio = ["opentimelineio>=0.17"]    # OpenTimelineIO export (EDL/AAF/OTIO)
 freesound = ["requests>=2.31"]     # bring-your-own-key Freesound expansion
 clap = ["torch>=2.2", "transformers>=4.44", "soundfile>=0.12"]  # semantic SFX matching
-captions = ["faster-whisper>=1.0"] # roadmap: STT captions
+captions = ["faster-whisper>=1.0"] # STT captions backend (optional; mock works offline)
 dev = ["pytest>=8", "ruff>=0.6"]
 all = [
     "librosa>=0.10",
