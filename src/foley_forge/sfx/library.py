@@ -101,6 +101,20 @@ class SFXLibrary:
     def embedded_count(self) -> int:
         return sum(1 for a in self.assets if a.embedding)
 
+    def has_clap_embeddings(
+        self,
+        model_id: str | None = None,
+        *,
+        commercial: bool = False,
+    ) -> bool:
+        """Return True if any eligible asset has a precomputed embedding for ``model_id``."""
+        for asset in self.assets:
+            if commercial and asset.is_noncommercial:
+                continue
+            if asset.has_valid_embedding(model_id=model_id):
+                return True
+        return False
+
     def extend(self, other: SFXLibrary) -> None:
         seen = {a.id for a in self.assets}
         for a in other.assets:

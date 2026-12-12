@@ -27,7 +27,7 @@ class Config:
     min_gap: float = 0.20
     min_confidence: float = 0.35
     # match
-    use_clap: bool = False
+    use_clap: bool | None = None           # None = auto (.[clap] + matching embeddings), True = on, False = off
     clap_model: str = "laion/clap-htsat-unfused"
     min_score: float = 0.20
     gain_db: float = -6.0
@@ -83,7 +83,17 @@ class Config:
         cfg.min_confidence = float(f.get("min_confidence", cfg.min_confidence))
 
         m = data.get("match", {})
-        cfg.use_clap = bool(m.get("use_clap", cfg.use_clap))
+        if "use_clap" in m:
+            raw_use_clap = m["use_clap"]
+            if isinstance(raw_use_clap, bool):
+                cfg.use_clap = raw_use_clap
+            elif isinstance(raw_use_clap, str) and raw_use_clap.strip().lower() == "auto":
+                cfg.use_clap = None
+            else:
+                raise ValueError(
+                    f"Invalid [match].use_clap {raw_use_clap!r} "
+                    '(must be true, false, or "auto")'
+                )
         cfg.clap_model = str(m.get("clap_model", cfg.clap_model))
         cfg.min_score = float(m.get("min_score", cfg.min_score))
         cfg.gain_db = float(m.get("gain_db", cfg.gain_db))

@@ -30,7 +30,7 @@ min_gap = 0.20         # seconds: merge/deduplicate cues closer than this
 min_confidence = 0.35  # drop interactions below this confidence
 
 [match]
-use_clap = false       # enable CLAP semantic SFX matching (uses precomputed embeddings from index-sfx --embed-clap; falls back to lexical if .[clap] is not installed)
+use_clap = "auto"      # "auto" (enable when .[clap] + matching precomputed embeddings from index-sfx --embed-clap are present) | true | false
 clap_model = "laion/clap-htsat-unfused"  # HuggingFace CLAP model id for semantic matching
 min_score = 0.20       # drop SFX matches weaker than this
 gain_db = -6.0         # default gain applied to placed SFX clips

@@ -19,6 +19,7 @@ from ..exporters import (
     export_edl,
     export_fcp7xml,
     export_fcpxml,
+    export_otio,
 )
 from ..models import (
     DEFAULT_AUTO_THRESHOLD,
@@ -32,7 +33,7 @@ from ..sfx.library import SFXAsset, SFXLibrary, _wav_duration
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 VALID_REVIEW_STATUSES = ("accepted", "rejected", "pending")
-VALID_REVIEW_EXPORT_FORMATS = ("fcpxml", "fcp7xml", "edl")
+VALID_REVIEW_EXPORT_FORMATS = ("fcpxml", "fcp7xml", "edl", "otio")
 
 _FORMAT_ALIASES = {
     "fcpxml": "fcpxml",
@@ -40,12 +41,14 @@ _FORMAT_ALIASES = {
     "xmeml": "fcp7xml",
     "xml": "fcp7xml",
     "edl": "edl",
+    "otio": "otio",
 }
 
 _FORMAT_MIMES = {
     "fcpxml": "application/xml; charset=utf-8",
     "fcp7xml": "application/xml; charset=utf-8",
     "edl": "text/plain; charset=utf-8",
+    "otio": "application/json; charset=utf-8",
 }
 
 _ACTION_TO_STATUS = {
@@ -492,6 +495,7 @@ class ReviewSession:
                 width=self.width,
                 height=self.height,
                 duration=self.duration,
+                cuts=list(self.cuts),
             )
             if include_source_video and self.video_path:
                 tl.add(
@@ -513,6 +517,18 @@ class ReviewSession:
                 dur = float(sfx.get("duration") or _DEFAULT_SFX_DURATION)
                 if dur <= 0.0:
                     dur = _DEFAULT_SFX_DURATION
+                clip_meta: dict[str, Any] = {
+                    "event": cue["event"],
+                    "confidence": float(cue.get("confidence", 1.0)),
+                    "review_status": str(cue.get("review_status") or "auto"),
+                    "status": str(cue["status"]),
+                    "source": str(cue.get("source") or "timeline"),
+                    "license": str(sfx.get("license") or "CC0-1.0"),
+                    "match_type": str(sfx.get("match_type") or "lexical"),
+                    "match_score": float(sfx.get("score", 0.0)),
+                }
+                if sfx.get("attribution"):
+                    clip_meta["attribution"] = str(sfx["attribution"])
                 tl.add(
                     TimelineClip(
                         name=str(sfx.get("name") or cue["event"]),
@@ -522,6 +538,7 @@ class ReviewSession:
                         kind="audio",
                         gain_db=float(cue.get("gain_db", -6.0)),
                         role="effects",
+                        metadata=clip_meta,
                     )
                 )
                 accepted_count += 1
@@ -535,7 +552,7 @@ class ReviewSession:
         write: bool = True,
         include_source_video: bool = True,
     ) -> dict[str, Any]:
-        """Export accepted cues to FCPXML, FCP7 XML, or EDL and optionally write to disk."""
+        """Export accepted cues to FCPXML, FCP7 XML, EDL, or OTIO and optionally write to disk."""
         norm = _FORMAT_ALIASES.get(str(fmt).strip().lower())
         if norm is None:
             raise ValueError(
@@ -551,6 +568,8 @@ class ReviewSession:
             content = export_fcpxml(timeline, include_source_video=include_source_video)
         elif norm == "fcp7xml":
             content = export_fcp7xml(timeline, include_source_video=include_source_video)
+        elif norm == "otio":
+            content = export_otio(timeline, include_source_video=include_source_video)
         else:
             content = export_edl(timeline)
 
