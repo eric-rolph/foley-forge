@@ -17,12 +17,15 @@
     </div>
 
     <div class="stats-bar" id="stats-bar">
+      <span class="pill pill-auto">Auto: <strong id="stat-auto">0</strong></span>
+      <span class="pill pill-review">Needs Review: <strong id="stat-needs-review">0</strong></span>
       <span class="pill pill-accepted">Accepted: <strong id="stat-accepted">0</strong></span>
       <span class="pill pill-pending">Pending: <strong id="stat-pending">0</strong></span>
       <span class="pill pill-rejected">Rejected: <strong id="stat-rejected">0</strong></span>
     </div>
 
     <div class="export-controls">
+      <button id="btn-accept-auto" class="btn btn-accept" title="Accept all high-confidence auto-routed cues">Accept All Auto</button>
       <label class="sr-only" for="export-format">Export format</label>
       <select id="export-format" class="select">
         <option value="fcpxml">FCPXML v1.9 (.fcpxml)</option>
@@ -52,12 +55,19 @@
 
   <main class="workspace">
     <section class="pane pane-cues">
-      <div class="pane-header">
-        <div class="filter-group" id="filter-group">
-          <button class="filter-btn active" data-filter="all">All</button>
-          <button class="filter-btn" data-filter="accepted">Accepted</button>
-          <button class="filter-btn" data-filter="pending">Pending</button>
-          <button class="filter-btn" data-filter="rejected">Rejected</button>
+      <div class="pane-header pane-header-wrap">
+        <div class="filter-bars">
+          <div class="filter-group" id="routing-filter-group" aria-label="Filter by confidence routing">
+            <button class="filter-btn active" data-routing="all">All</button>
+            <button class="filter-btn" data-routing="needs_review">Needs Review</button>
+            <button class="filter-btn" data-routing="auto">Auto</button>
+          </div>
+          <div class="filter-group" id="filter-group" aria-label="Filter by review status">
+            <button class="filter-btn active" data-filter="all">All Status</button>
+            <button class="filter-btn" data-filter="accepted">Accepted</button>
+            <button class="filter-btn" data-filter="pending">Pending</button>
+            <button class="filter-btn" data-filter="rejected">Rejected</button>
+          </div>
         </div>
         <input id="cue-search" class="input input-sm" type="search" placeholder="Filter event or SFX..." />
       </div>
@@ -72,8 +82,9 @@
 
         <div class="inspector-body hidden" id="inspector-body">
           <div class="inspector-title-row">
-            <div>
+            <div class="inspector-title-left">
               <span class="badge" id="insp-event">event</span>
+              <span class="routing-badge routing-auto" id="insp-routing">AUTO</span>
               <span class="tc-readout" id="insp-tc">00:00:00:00</span>
             </div>
             <span class="status-tag" id="insp-status">accepted</span>

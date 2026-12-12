@@ -7,8 +7,13 @@ heavy dependencies.
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+VALID_REVIEW_MODES: tuple[str, ...] = ("auto", "review")
+VALID_CUE_REVIEW_STATUSES: tuple[str, ...] = ("auto", "needs_review")
+DEFAULT_AUTO_THRESHOLD: float = 0.75
 
 
 @dataclass
@@ -77,11 +82,81 @@ class Cue:
     description: str = ""
     sfx: SFXMatch | None = None
     gain_db: float = -6.0
+    review_status: str = "auto"    # "auto" | "needs_review"
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["sfx"] = self.sfx.to_dict() if self.sfx else None
         return d
+
+
+def cue_routing_confidence(
+    confidence: float,
+    sfx_score: float | None,
+    *,
+    has_sfx: bool = True,
+) -> float:
+    """Compute effective routing confidence in ``[0.0, 1.0]`` for a cue.
+
+    Uses the conservative minimum of detection confidence and SFX match score
+    so either a weak detection OR a weak/fallback SFX match routes the cue to
+    human review. Unmatched cues (``has_sfx=False``) or non-finite scores
+    always return ``0.0``.
+    """
+    if not has_sfx:
+        return 0.0
+    try:
+        det = float(confidence)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(det):
+        return 0.0
+    det = max(0.0, min(1.0, det))
+    if sfx_score is None:
+        return round(det, 4)
+    try:
+        match = float(sfx_score)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(match):
+        return 0.0
+    match = max(0.0, min(1.0, match))
+    return round(min(det, match), 4)
+
+
+def classify_cue_review_status(
+    cue: Cue,
+    auto_threshold: float = DEFAULT_AUTO_THRESHOLD,
+) -> str:
+    """Return ``"auto"`` or ``"needs_review"`` for a :class:`Cue`."""
+    if not (math.isfinite(auto_threshold) and 0.0 <= auto_threshold <= 1.0):
+        raise ValueError(f"auto_threshold must be within [0.0, 1.0], got {auto_threshold}")
+    if cue.sfx is None:
+        return "needs_review"
+    score = cue_routing_confidence(cue.confidence, cue.sfx.score, has_sfx=True)
+    return "auto" if score >= auto_threshold else "needs_review"
+
+
+def classify_cue_dict_review_status(
+    cue: dict,
+    auto_threshold: float = DEFAULT_AUTO_THRESHOLD,
+) -> tuple[str, float]:
+    """Return ``(review_status, routing_score)`` for a serialized cue dict."""
+    if not (math.isfinite(auto_threshold) and 0.0 <= auto_threshold <= 1.0):
+        raise ValueError(f"auto_threshold must be within [0.0, 1.0], got {auto_threshold}")
+    sfx = cue.get("sfx")
+    has_sfx = isinstance(sfx, dict)
+    sfx_score = sfx.get("score") if has_sfx else None
+    raw_conf = cue.get("confidence", 1.0)
+    routing_score = cue_routing_confidence(
+        1.0 if raw_conf is None else raw_conf,
+        sfx_score,
+        has_sfx=has_sfx,
+    )
+    if not has_sfx:
+        return "needs_review", 0.0
+    status = "auto" if routing_score >= auto_threshold else "needs_review"
+    return status, routing_score
 
 
 @dataclass
@@ -143,6 +218,8 @@ class AnalysisResult:
     beats: list[float] = field(default_factory=list)
     cues: list[Cue] = field(default_factory=list)
     timeline: Timeline | None = None
+    auto_threshold: float = DEFAULT_AUTO_THRESHOLD
+    review_mode: str = "auto"
 
     def to_dict(self) -> dict:
         return {
@@ -151,6 +228,8 @@ class AnalysisResult:
             "duration": self.duration,
             "resolution": [self.width, self.height],
             "backend": self.backend,
+            "review_mode": self.review_mode,
+            "auto_threshold": self.auto_threshold,
             "observations": [o.to_dict() for o in self.observations],
             "onsets": self.onsets,
             "cuts": self.cuts,

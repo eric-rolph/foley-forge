@@ -27,6 +27,8 @@ def write_narrative(result: AnalysisResult, outdir: str | Path) -> dict[str, Pat
 
 def _render_markdown(result: AnalysisResult) -> str:
     fps = result.fps or 30.0
+    auto_count = sum(1 for c in result.cues if c.review_status == "auto")
+    review_count = sum(1 for c in result.cues if c.review_status == "needs_review")
     lines: list[str] = [
         f"# Scene narrative — {Path(result.video_path).name}",
         "",
@@ -35,18 +37,20 @@ def _render_markdown(result: AnalysisResult) -> str:
         f"- **Backend:** `{result.backend}`  ·  **onsets detected:** {len(result.onsets)}"
         + (f"  ·  **cuts:** {len(result.cuts)}" if result.cuts else "")
         + (f"  ·  **beats:** {len(result.beats)}" if result.beats else ""),
-        f"- **Cues placed:** {sum(1 for c in result.cues if c.sfx)} / {len(result.cues)}",
+        f"- **Cues placed:** {sum(1 for c in result.cues if c.sfx)} / {len(result.cues)}"
+        f"  ·  **Routing:** `{result.review_mode}` (threshold {result.auto_threshold:.2f}, "
+        f"auto={auto_count}, needs_review={review_count})",
         "",
         "## Sound cues",
         "",
-        "| Timecode | Event | Conf | Source | Sound | Match |",
-        "|----------|-------|------|--------|-------|-------|",
+        "| Timecode | Event | Conf | Source | Sound | Match | Review |",
+        "|----------|-------|------|--------|-------|-------|--------|",
     ]
     for c in result.cues:
         sfx = c.sfx.name if c.sfx else "—"
         mt = f"{c.sfx.match_type} {c.sfx.score:.2f}" if c.sfx else "—"
         lines.append(
-            f"| {_tc(c.t, fps)} | {c.event} | {c.confidence:.2f} | {c.source} | {sfx} | {mt} |"
+            f"| {_tc(c.t, fps)} | {c.event} | {c.confidence:.2f} | {c.source} | {sfx} | {mt} | {c.review_status} |"
         )
 
     lines += ["", "## Frame-by-frame narration", ""]

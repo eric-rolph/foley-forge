@@ -109,6 +109,8 @@ body {
   border: 1px solid var(--border);
 }
 
+.pill-auto strong { color: var(--accent); }
+.pill-review strong { color: var(--pending); }
 .pill-accepted strong { color: var(--accepted); }
 .pill-pending strong { color: var(--pending); }
 .pill-rejected strong { color: var(--rejected); }
@@ -260,9 +262,50 @@ body {
   background: var(--surface-2);
 }
 
+.pane-header-wrap {
+  flex-wrap: wrap;
+}
+
+.filter-bars {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .filter-group {
   display: flex;
   gap: 4px;
+}
+
+.routing-badge {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+}
+
+.routing-badge.routing-auto {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: var(--accent);
+}
+
+.routing-badge.routing-review {
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  color: var(--pending);
+}
+
+.inspector-title-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .filter-btn {
