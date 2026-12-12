@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+from . import sfx as _sfx
 from .backends import get_backend
 from .config import Config
 from .exporters import write_exports
@@ -23,9 +24,9 @@ from .sfx import (
     ClapEmbedder,
     ClapUnavailableError,
     SFXLibrary,
-    get_clap_embedder,
     match_event,
 )
+from .sfx import clap as _clap
 
 # Interactions with these labels shouldn't win a cue over a more specific one nearby.
 _GENERIC = {"movement", "impact"}
@@ -137,13 +138,40 @@ def route_cues(cues: list[Cue], config: Config) -> None:
         cue.review_status = classify_cue_review_status(cue, config.auto_threshold)
 
 
-def build_timeline(info: VideoInfo, cues: list[Cue], config: Config) -> Timeline:
+def should_enable_clap(config: Config, library: SFXLibrary) -> bool:
+    """Resolve tri-state ``config.use_clap`` (True=on, False=off, None=auto).
+
+    In ``auto`` (``None``) mode, enables CLAP semantic SFX ranking only when
+    optional ``.[clap]`` dependencies are installed AND ``library`` holds
+    precomputed embeddings matching ``config.clap_model``.
+    """
+    if config.use_clap is False:
+        return False
+    if config.use_clap is True:
+        return True
+    return (
+        _clap.clap_available()
+        and library.has_clap_embeddings(
+            model_id=config.clap_model,
+            commercial=config.commercial,
+        )
+    )
+
+
+def build_timeline(
+    info: VideoInfo,
+    cues: list[Cue],
+    config: Config,
+    *,
+    cuts: list[float] | None = None,
+) -> Timeline:
     timeline = Timeline(
         fps=info.fps or 30.0,
         name=Path(info.path).stem + " — foley-forge",
         width=info.width or 1920,
         height=info.height or 1080,
         duration=info.duration or 0.0,
+        cuts=list(cuts) if cuts else [],
     )
     if config.include_source_video:
         timeline.add(TimelineClip(
@@ -160,6 +188,17 @@ def build_timeline(info: VideoInfo, cues: list[Cue], config: Config) -> Timeline
         if auto_only and cue.review_status != "auto":
             continue
         dur = cue.sfx.duration or _DEFAULT_SFX_DURATION
+        clip_meta: dict[str, object] = {
+            "event": cue.event,
+            "confidence": cue.confidence,
+            "review_status": cue.review_status,
+            "source": cue.source,
+            "license": cue.sfx.license,
+            "match_type": cue.sfx.match_type,
+            "match_score": cue.sfx.score,
+        }
+        if cue.sfx.attribution:
+            clip_meta["attribution"] = cue.sfx.attribution
         timeline.add(TimelineClip(
             name=cue.sfx.name,
             media_path=cue.sfx.path,
@@ -168,6 +207,7 @@ def build_timeline(info: VideoInfo, cues: list[Cue], config: Config) -> Timeline
             kind="audio",
             gain_db=cue.gain_db,
             role=config.audio_role,
+            metadata=clip_meta,
         ))
     return timeline
 
@@ -215,30 +255,67 @@ def analyze(
 
     cues = fuse(observations, onsets, config, beats=beats, cuts=cuts)
 
+    _clap_errors = (
+        ClapUnavailableError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        ImportError,
+    )
     library = load_library(config)
-    active_embedder = clap_embedder
-    if config.use_clap and active_embedder is None:
-        try:
-            active_embedder = get_clap_embedder(model_id=config.clap_model)
-        except ClapUnavailableError:
-            active_embedder = None
+    want_clap = should_enable_clap(config, library)
+    active_embedder: ClapEmbedder | None = None
+    if want_clap:
+        if clap_embedder is not None:
+            active_embedder = clap_embedder
+        else:
+            try:
+                active_embedder = _sfx.get_clap_embedder(model_id=config.clap_model)
+            except _clap_errors:
+                active_embedder = None
 
+    allow_on_the_fly = config.use_clap is True
     for cue in cues:
-        cue.sfx = match_event(
-            cue.event,
-            library,
-            config.min_score,
-            config.commercial,
-            use_clap=config.use_clap and active_embedder is not None,
-            clap_embedder=active_embedder,
-            clap_model=config.clap_model,
-            query_text=cue.description,
-        )
+        if active_embedder is not None:
+            try:
+                cue.sfx = match_event(
+                    cue.event,
+                    library,
+                    config.min_score,
+                    config.commercial,
+                    use_clap=True,
+                    clap_embedder=active_embedder,
+                    clap_model=config.clap_model,
+                    query_text=cue.description,
+                    allow_on_the_fly_embed=allow_on_the_fly,
+                    raise_on_clap_error=True,
+                )
+            except _clap_errors:
+                active_embedder = None
+                cue.sfx = match_event(
+                    cue.event,
+                    library,
+                    config.min_score,
+                    config.commercial,
+                    use_clap=False,
+                    clap_model=config.clap_model,
+                    query_text=cue.description,
+                )
+        else:
+            cue.sfx = match_event(
+                cue.event,
+                library,
+                config.min_score,
+                config.commercial,
+                use_clap=False,
+                clap_model=config.clap_model,
+                query_text=cue.description,
+            )
         cue.gain_db = config.gain_db
 
     route_cues(cues, config)
 
-    timeline = build_timeline(info, cues, config)
+    timeline = build_timeline(info, cues, config, cuts=cuts)
     result = AnalysisResult(
         video_path=info.path,
         fps=info.fps,

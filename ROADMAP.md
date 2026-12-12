@@ -51,8 +51,8 @@ either sharpens that core or extends it into a broader "automated editing" assis
 
 ## Cross-cutting
 - [x] Precomputed CLAP embeddings at `index-sfx` time (`--embed-clap`, `.clap.npz` sidecar / inline JSON) + semantic CLAP SFX matcher (`--use-clap`, graceful lexical fallback when `.[clap]` is not installed)
-- [ ] Enable CLAP semantic SFX ranking by default when `.[clap]` and cached embeddings are available
+- [x] Enable CLAP semantic SFX ranking by default when `.[clap]` and cached embeddings are available (tri-state `use_clap`: `auto` / `--use-clap` / `--no-use-clap`)
 - [x] Confidence-thresholded auto vs. review modes (`--review-mode auto|review`, `--auto-threshold`, timeline JSON `review_status`, and Review UI badges / filter / Accept All Auto)
-- [ ] OpenTimelineIO export path (`.[otio]`) for AAF/OTIO round-trip
+- [x] OpenTimelineIO export path (`.[otio]`, plus pure-Python spec-compliant `.otio` JSON export in CLI & Review UI)
 - [ ] Track the OpenCV 5.1+ `cv.dnn` VLM path (GPU, broader model set) and promote `opencv5` out of experimental
 - [ ] Package a one-file desktop build (PyInstaller) with bundled ffmpeg (LGPL) + whisper.cpp CPU binary

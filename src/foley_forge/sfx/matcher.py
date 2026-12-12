@@ -62,6 +62,15 @@ def _event_query_text(label: str, query_text: str = "") -> str:
     return " ".join([base, *extra]).strip() or label
 
 
+_CLAP_RUNTIME_ERRORS = (
+    ClapUnavailableError,
+    OSError,
+    ValueError,
+    RuntimeError,
+    ImportError,
+)
+
+
 def _match_clap(
     label: str,
     candidates: list[SFXAsset],
@@ -70,9 +79,16 @@ def _match_clap(
     *,
     query_text: str = "",
     allow_on_the_fly_embed: bool = True,
+    raise_on_clap_error: bool = False,
 ) -> SFXMatch | None:
     prompt = _event_query_text(label, query_text)
-    text_vec = normalize_embedding(embedder.embed_text(prompt))
+    try:
+        raw_text_vec = embedder.embed_text(prompt)
+    except _CLAP_RUNTIME_ERRORS:
+        if raise_on_clap_error:
+            raise
+        return None
+    text_vec = normalize_embedding(raw_text_vec)
     if not text_vec:
         return None
     target_dim = len(text_vec)
@@ -86,7 +102,7 @@ def _match_clap(
         elif allow_on_the_fly_embed and asset.path and Path(asset.path).is_file():
             try:
                 raw_vec = embedder.embed_audio(asset.path)
-            except (OSError, ValueError, RuntimeError):
+            except _CLAP_RUNTIME_ERRORS:
                 raw_vec = []
             normed = normalize_embedding(raw_vec)
             if normed and len(normed) == target_dim:
@@ -123,6 +139,7 @@ def match_event(
     clap_model: str = DEFAULT_CLAP_MODEL,
     query_text: str = "",
     allow_on_the_fly_embed: bool = True,
+    raise_on_clap_error: bool = False,
 ) -> SFXMatch | None:
     """Return the best SFX for an event label, or a fallback, or None if library empty."""
     candidates = [
@@ -137,7 +154,9 @@ def match_event(
         if embedder is None:
             try:
                 embedder = get_clap_embedder(model_id=clap_model)
-            except ClapUnavailableError:
+            except _CLAP_RUNTIME_ERRORS:
+                if raise_on_clap_error:
+                    raise
                 embedder = None
         if embedder is not None:
             clap_match = _match_clap(
@@ -147,6 +166,7 @@ def match_event(
                 embedder,
                 query_text=query_text,
                 allow_on_the_fly_embed=allow_on_the_fly_embed,
+                raise_on_clap_error=raise_on_clap_error,
             )
             if clap_match is not None:
                 return clap_match

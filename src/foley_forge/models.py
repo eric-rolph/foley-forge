@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 VALID_REVIEW_MODES: tuple[str, ...] = ("auto", "review")
 VALID_CUE_REVIEW_STATUSES: tuple[str, ...] = ("auto", "needs_review")
@@ -172,6 +173,7 @@ class TimelineClip:
     lane: int = -1                 # FCPXML lane (negative = below primary)
     role: str = "effects"          # FCPXML audioRole
     channels: int = 1
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
     def end(self) -> float:
@@ -188,6 +190,7 @@ class Timeline:
     height: int = 1080
     duration: float = 0.0          # total sequence length, seconds
     clips: list[TimelineClip] = field(default_factory=list)
+    cuts: list[float] = field(default_factory=list)
 
     def add(self, clip: TimelineClip) -> None:
         self.clips.append(clip)

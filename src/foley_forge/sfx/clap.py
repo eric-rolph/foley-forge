@@ -182,23 +182,36 @@ class HuggingFaceClapEmbedder:
         self.embedding_dim = 512
         self._model = None
         self._processor = None
+        self._load_error: Exception | None = None
 
     def _ensure_loaded(self) -> None:
         if self._model is not None and self._processor is not None:
             return
+        if self._load_error is not None:
+            raise self._load_error
         if not clap_available():
-            raise ClapUnavailableError(
+            err = ClapUnavailableError(
                 "CLAP semantic matching requires optional dependencies: "
                 'pip install "foley-forge[clap]"'
             )
-        import torch  # type: ignore[import-not-found]
-        from transformers import ClapModel, ClapProcessor  # type: ignore[import-not-found]
+            self._load_error = err
+            raise err
+        try:
+            import torch  # type: ignore[import-not-found]
+            from transformers import ClapModel, ClapProcessor  # type: ignore[import-not-found]
 
-        self._processor = ClapProcessor.from_pretrained(self.model_id)
-        self._model = ClapModel.from_pretrained(self.model_id)
-        target_dev = self.device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self._model = self._model.to(target_dev)
-        self._model.eval()
+            processor = ClapProcessor.from_pretrained(self.model_id)
+            model = ClapModel.from_pretrained(self.model_id)
+            target_dev = self.device or ("cuda" if torch.cuda.is_available() else "cpu")
+            model = model.to(target_dev)
+            model.eval()
+        except Exception as exc:
+            self._model = None
+            self._processor = None
+            self._load_error = exc
+            raise
+        self._processor = processor
+        self._model = model
         self._device_resolved = target_dev
         proj_dim = getattr(getattr(self._model, "config", None), "projection_dim", None)
         if isinstance(proj_dim, int) and proj_dim > 0:

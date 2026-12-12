@@ -54,7 +54,7 @@ def analyze(
     auto_threshold: float | None = typer.Option(None, "--auto-threshold",
                                                 help="Confidence threshold in [0.0, 1.0] for auto vs. needs_review routing (default: 0.75; LAION-CLAP cosine scores typically sit around 0.25-0.55 vs. higher lexical scores)."),
     use_clap: bool | None = typer.Option(None, "--use-clap/--no-use-clap",
-                                         help="Enable CLAP semantic SFX matching (uses precomputed index-sfx embeddings; falls back to lexical if unavailable)."),
+                                         help="Enable or disable CLAP semantic SFX matching (default: auto — enables when .[clap] and matching precomputed index-sfx embeddings are present)."),
     clap_model: str | None = typer.Option(None, "--clap-model",
                                           help="CLAP model id for semantic matching (default: laion/clap-htsat-unfused)."),
     sfx_dir: Path | None = typer.Option(None, "--sfx-dir",
@@ -174,8 +174,11 @@ def _print_summary(summary: dict, out: Path) -> None:
             f"\n[yellow]{summary['needs_review_cues']} cue(s) flagged for review[/] "
             f"— run [bold]foley-forge review {summary['narrative']['json']}[/]"
         )
-    console.print(f"\nOpen [bold]{out / 'drop.xml'}[/] in DaVinci Resolve / Premiere, "
-                  f"or [bold]{out / 'drop.fcpxml'}[/] in Final Cut.")
+    if "otio" in summary["exports"] and "fcp7xml" not in summary["exports"] and "fcpxml" not in summary["exports"]:
+        console.print(f"\nOpen [bold]{summary['exports']['otio']}[/] in any OpenTimelineIO-compatible NLE.")
+    else:
+        console.print(f"\nOpen [bold]{out / 'drop.xml'}[/] in DaVinci Resolve / Premiere, "
+                      f"or [bold]{out / 'drop.fcpxml'}[/] in Final Cut.")
 
 
 @app.command()

@@ -43,7 +43,7 @@ dependencies = [
 audio = ["librosa>=0.10"]          # better onset detection + beat tracking
 scenes = ["scenedetect>=0.6"]      # content-aware shot/scene detection
 cloud = ["anthropic>=0.40"]        # Claude vision caption backend
-otio = ["opentimelineio>=0.17"]    # OpenTimelineIO export (EDL/AAF/OTIO)
+otio = ["opentimelineio>=0.16"]    # OpenTimelineIO export (EDL/AAF/OTIO)
 freesound = ["requests>=2.31"]     # bring-your-own-key Freesound expansion
 clap = ["torch>=2.2", "transformers>=4.44", "soundfile>=0.12"]  # semantic SFX matching
 captions = ["faster-whisper>=1.0"] # STT captions backend (optional; mock works offline)
@@ -52,7 +52,7 @@ all = [
     "librosa>=0.10",
     "scenedetect>=0.6",
     "anthropic>=0.40",
-    "opentimelineio>=0.17",
+    "opentimelineio>=0.16",
     "requests>=2.31",
 ]
 

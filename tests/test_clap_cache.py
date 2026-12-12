@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
+import types
 import wave
 from pathlib import Path
 from unittest.mock import patch
@@ -18,9 +20,10 @@ from typer.testing import CliRunner
 
 from foley_forge.cli import app
 from foley_forge.config import Config
-from foley_forge.pipeline import load_library, run
+from foley_forge.pipeline import load_library, run, should_enable_clap
 from foley_forge.sfx import (
     ClapUnavailableError,
+    HuggingFaceClapEmbedder,
     SFXAsset,
     SFXLibrary,
     cosine_similarity,
@@ -586,3 +589,399 @@ def test_e2e_pipeline_use_clap_reuses_precomputed_manifest_embeddings(
     # Pre-indexed files from manifest_path must NOT have been re-embedded
     preindexed_names = {"crystal_shatter.wav", "ocean_splash.wav", "beam_zap.wav"}
     assert preindexed_names.isdisjoint(set(match_embedder.audio_calls))
+
+
+# ---------------------------------------------------------------------------
+# 5. Smart Auto-CLAP tri-state activation (None=auto, True=on, False=off)
+# ---------------------------------------------------------------------------
+
+def test_config_use_clap_tri_state_parsing(tmp_path: Path):
+    # Default is auto (None)
+    assert Config().use_clap is None
+
+    # config.example.toml parses cleanly with use_clap = "auto" -> None
+    example_toml = Path(__file__).resolve().parent.parent / "config.example.toml"
+    assert Config.load(example_toml).use_clap is None
+
+    for raw, expected in (
+        ('[match]\nuse_clap = "auto"\n', None),
+        ('[match]\nuse_clap = "  AUTO  "\n', None),
+        ("[match]\nuse_clap = true\n", True),
+        ("[match]\nuse_clap = false\n", False),
+        ("[match]\nmin_score = 0.25\n", None),
+    ):
+        p = tmp_path / "cfg.toml"
+        p.write_text(raw, encoding="utf-8")
+        assert Config.load(p).use_clap is expected
+
+    for bad in (
+        '[match]\nuse_clap = "maybe"\n',
+        "[match]\nuse_clap = 1\n",
+    ):
+        p = tmp_path / "bad_cfg.toml"
+        p.write_text(bad, encoding="utf-8")
+        with pytest.raises(ValueError, match="use_clap"):
+            Config.load(p)
+
+
+def test_should_enable_clap_tri_state_matrix(tmp_path: Path):
+    folder = _make_sfx_folder(tmp_path)
+    lib_embedded = SFXLibrary.from_folder(folder)
+    lib_embedded.compute_clap_embeddings(FakeClapEmbedder(model_id="fake/clap-v1", dim=4))
+
+    lib_plain = SFXLibrary.from_folder(folder)
+
+    lib_nc_only = SFXLibrary([
+        SFXAsset(
+            id="nc_hit",
+            name="NC Hit",
+            path="nc_hit.wav",
+            tags=["hit"],
+            license="CC-BY-NC-4.0",
+            embedding=normalize_embedding([1.0, 0.0, 0.0, 0.0]),
+            embedding_model="fake/clap-v1",
+        )
+    ])
+
+    auto_cfg = Config(use_clap=None, clap_model="fake/clap-v1", commercial=True)
+
+    # 1. Auto (None) + clap_available=True + matching embeddings -> ENABLED
+    with patch("foley_forge.sfx.clap.clap_available", return_value=True):
+        assert should_enable_clap(auto_cfg, lib_embedded) is True
+
+        # 2. Auto (None) + clap_available=True + NO embeddings -> DISABLED
+        assert should_enable_clap(auto_cfg, lib_plain) is False
+
+        # 3. Auto (None) + clap_available=True + model mismatch -> DISABLED
+        mismatch_cfg = Config(use_clap=None, clap_model="fake/other-model")
+        assert should_enable_clap(mismatch_cfg, lib_embedded) is False
+
+        # 4. Auto (None) + only CC-BY-NC embeddings -> DISABLED for commercial, ENABLED for non-commercial
+        assert should_enable_clap(auto_cfg, lib_nc_only) is False
+        noncomm_cfg = Config(use_clap=None, clap_model="fake/clap-v1", commercial=False)
+        assert should_enable_clap(noncomm_cfg, lib_nc_only) is True
+
+        # 5. Force OFF (False) -> DISABLED even when clap_available=True and embeddings match
+        off_cfg = Config(use_clap=False, clap_model="fake/clap-v1")
+        assert should_enable_clap(off_cfg, lib_embedded) is False
+
+        # 6. Force ON (True) -> ENABLED even when library has no precomputed embeddings
+        on_cfg = Config(use_clap=True, clap_model="fake/clap-v1")
+        assert should_enable_clap(on_cfg, lib_plain) is True
+
+    # 7. Auto (None) + clap_available=False -> DISABLED even with matching embeddings
+    with patch("foley_forge.sfx.clap.clap_available", return_value=False):
+        assert should_enable_clap(auto_cfg, lib_embedded) is False
+        # Force ON still requests CLAP (pipeline degrades gracefully via ClapUnavailableError)
+        assert should_enable_clap(Config(use_clap=True, clap_model="fake/clap-v1"), lib_embedded) is True
+
+
+@requires_ffmpeg
+def test_e2e_pipeline_auto_clap_tri_state(sample_video: Path, tmp_path: Path):
+    folder = _make_sfx_folder(tmp_path)
+    _write_wav(folder / "heavy_thud.wav", freq=180.0)
+    lib = SFXLibrary.from_folder(folder)
+    lib.compute_clap_embeddings(FakeClapEmbedder(model_id="fake/auto-clap", dim=4))
+    manifest_path, _ = lib.save_manifest(folder / "sfx_manifest.json", embeddings_format="npz")
+
+    # 1. Auto mode (use_clap=None) + clap_available=True + matching embeddings -> CLAP auto-enables
+    auto_embedder = FakeClapEmbedder(model_id="fake/auto-clap", dim=4)
+    cfg_auto = Config(
+        use_clap=None,
+        clap_model="fake/auto-clap",
+        sfx_libraries=[str(manifest_path)],
+    )
+    with (
+        patch("foley_forge.sfx.clap.clap_available", return_value=True),
+        patch("foley_forge.sfx.get_clap_embedder", return_value=auto_embedder) as mock_get,
+    ):
+        summary_auto = run(str(sample_video), cfg_auto, tmp_path / "out_auto_on")
+    mock_get.assert_called_once_with(model_id="fake/auto-clap")
+    assert any(c.sfx is not None and c.sfx.match_type == "clap" for c in summary_auto["result"].cues)
+    # Auto mode uses ONLY precomputed embeddings — zero on-the-fly embed_audio calls!
+    assert auto_embedder.audio_calls == []
+    assert len(auto_embedder.text_calls) >= 1
+
+    # 2. Auto mode + clap_available=False -> stays lexical (get_clap_embedder never called)
+    with (
+        patch("foley_forge.sfx.clap.clap_available", return_value=False),
+        patch("foley_forge.sfx.get_clap_embedder") as mock_get_unavail,
+    ):
+        summary_unavail = run(str(sample_video), cfg_auto, tmp_path / "out_auto_unavail")
+    mock_get_unavail.assert_not_called()
+    assert all(c.sfx is not None and c.sfx.match_type != "clap" for c in summary_unavail["result"].cues)
+
+    # 3. Auto mode + clap_available=True + NO precomputed embeddings -> stays lexical
+    cfg_no_emb = Config(use_clap=None, clap_model="fake/auto-clap")
+    with (
+        patch("foley_forge.sfx.clap.clap_available", return_value=True),
+        patch("foley_forge.sfx.get_clap_embedder") as mock_get_no_emb,
+    ):
+        summary_no_emb = run(str(sample_video), cfg_no_emb, tmp_path / "out_auto_no_emb")
+    mock_get_no_emb.assert_not_called()
+    assert all(c.sfx is not None and c.sfx.match_type != "clap" for c in summary_no_emb["result"].cues)
+
+    # 4. Auto mode + clap_available=True + model mismatch -> stays lexical
+    cfg_mismatch = Config(
+        use_clap=None,
+        clap_model="fake/other-model",
+        sfx_libraries=[str(manifest_path)],
+    )
+    with (
+        patch("foley_forge.sfx.clap.clap_available", return_value=True),
+        patch("foley_forge.sfx.get_clap_embedder") as mock_get_mismatch,
+    ):
+        summary_mismatch = run(str(sample_video), cfg_mismatch, tmp_path / "out_auto_mismatch")
+    mock_get_mismatch.assert_not_called()
+    assert all(c.sfx is not None and c.sfx.match_type != "clap" for c in summary_mismatch["result"].cues)
+
+    # 5. Force OFF (use_clap=False) -> stays lexical even when clap_available=True + embeddings exist
+    forced_off_embedder = FakeClapEmbedder(model_id="fake/auto-clap", dim=4)
+    cfg_off = Config(
+        use_clap=False,
+        clap_model="fake/auto-clap",
+        sfx_libraries=[str(manifest_path)],
+    )
+    with patch("foley_forge.sfx.clap.clap_available", return_value=True):
+        summary_off = run(
+            str(sample_video),
+            cfg_off,
+            tmp_path / "out_force_off",
+            clap_embedder=forced_off_embedder,
+        )
+    assert forced_off_embedder.text_calls == []
+    assert forced_off_embedder.audio_calls == []
+    assert all(c.sfx is not None and c.sfx.match_type != "clap" for c in summary_off["result"].cues)
+
+
+@requires_ffmpeg
+def test_cli_analyze_auto_clap_and_no_use_clap_flag(sample_video: Path, tmp_path: Path):
+    folder = _make_sfx_folder(tmp_path)
+    _write_wav(folder / "heavy_thud.wav", freq=180.0)
+    lib = SFXLibrary.from_folder(folder)
+    lib.compute_clap_embeddings(FakeClapEmbedder(model_id="fake/cli-auto", dim=4))
+    lib.save_manifest(folder / "sfx_manifest.json", embeddings_format="npz")
+
+    # Default CLI (no --use-clap / --no-use-clap) auto-activates when clap_available() + embeddings match
+    out_auto = tmp_path / "cli_auto"
+    fake_auto = FakeClapEmbedder(model_id="fake/cli-auto", dim=4)
+    with (
+        patch("foley_forge.sfx.clap.clap_available", return_value=True),
+        patch("foley_forge.sfx.get_clap_embedder", return_value=fake_auto) as mock_get,
+    ):
+        res_auto = runner.invoke(
+            app,
+            [
+                "analyze",
+                str(sample_video),
+                "-o",
+                str(out_auto),
+                "--sfx-dir",
+                str(folder),
+                "--clap-model",
+                "fake/cli-auto",
+                "--formats",
+                "otio",
+            ],
+        )
+    assert res_auto.exit_code == 0, res_auto.output
+    mock_get.assert_called_once_with(model_id="fake/cli-auto")
+    narr_auto = json.loads((out_auto / "scene_narrative.json").read_text(encoding="utf-8"))
+    assert any(c["sfx"]["match_type"] == "clap" for c in narr_auto["cues"] if c.get("sfx"))
+
+    # CLI --no-use-clap forces lexical even when clap_available() == True and embeddings exist
+    out_off = tmp_path / "cli_off"
+    with (
+        patch("foley_forge.sfx.clap.clap_available", return_value=True),
+        patch("foley_forge.sfx.get_clap_embedder") as mock_get_off,
+    ):
+        res_off = runner.invoke(
+            app,
+            [
+                "analyze",
+                str(sample_video),
+                "-o",
+                str(out_off),
+                "--sfx-dir",
+                str(folder),
+                "--clap-model",
+                "fake/cli-auto",
+                "--no-use-clap",
+                "--formats",
+                "otio",
+            ],
+        )
+    assert res_off.exit_code == 0, res_off.output
+    mock_get_off.assert_not_called()
+    narr_off = json.loads((out_off / "scene_narrative.json").read_text(encoding="utf-8"))
+    assert all(c["sfx"]["match_type"] != "clap" for c in narr_off["cues"] if c.get("sfx"))
+
+
+# ---------------------------------------------------------------------------
+# 6. Offline CLAP weight-load failure degradation & TOML precedence
+# ---------------------------------------------------------------------------
+
+class FailingClapEmbedder:
+    """ClapEmbedder whose ``embed_text`` raises OSError (simulating offline HF weight load)."""
+
+    def __init__(self, model_id: str = "fake/offline-clap", dim: int = 4) -> None:
+        self.model_id = model_id
+        self.embedding_dim = dim
+        self.text_calls: list[str] = []
+        self.audio_calls: list[str] = []
+
+    def embed_audio(self, path: str | Path) -> list[float]:
+        self.audio_calls.append(str(path))
+        raise OSError("offline: cannot download CLAP weights")
+
+    def embed_text(self, text: str) -> list[float]:
+        self.text_calls.append(text)
+        raise OSError("offline: cannot download CLAP weights")
+
+
+def test_hf_clap_embedder_memoizes_load_failure_and_matcher_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    load_attempts = 0
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+
+    class _StubProcessor:
+        @classmethod
+        def from_pretrained(cls, model_id: str):
+            nonlocal load_attempts
+            load_attempts += 1
+            raise OSError(f"offline weight download failed for {model_id}")
+
+    class _StubModel:
+        @classmethod
+        def from_pretrained(cls, model_id: str):
+            raise AssertionError("should not be reached after processor failure")
+
+    fake_transformers = types.ModuleType("transformers")
+    fake_transformers.ClapProcessor = _StubProcessor
+    fake_transformers.ClapModel = _StubModel
+
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+
+    embedder = HuggingFaceClapEmbedder(model_id="laion/offline-test")
+    with patch("foley_forge.sfx.clap.clap_available", return_value=True):
+        with pytest.raises(OSError, match="offline weight download failed"):
+            embedder.embed_text("glass shatter")
+        # Repeated call fails fast from memoized _load_error without retrying from_pretrained
+        with pytest.raises(OSError, match="offline weight download failed"):
+            embedder.embed_text("footstep")
+    assert load_attempts == 1
+
+    # Standalone match_event(use_clap=True) degrades cleanly to lexical on OSError
+    lib = SFXLibrary.bundled()
+    failing = FailingClapEmbedder()
+    m = match_event("footstep", lib, use_clap=True, clap_embedder=failing)
+    assert m is not None
+    assert m.asset_id == "footstep"
+    assert m.match_type == "lexical"
+    assert len(failing.text_calls) == 1
+
+
+@requires_ffmpeg
+def test_e2e_pipeline_offline_clap_failure_falls_back_once(
+    sample_video: Path, tmp_path: Path
+):
+    folder = _make_sfx_folder(tmp_path)
+    _write_wav(folder / "heavy_thud.wav", freq=180.0)
+    lib = SFXLibrary.from_folder(folder)
+    lib.compute_clap_embeddings(FakeClapEmbedder(model_id="fake/offline-clap", dim=4))
+    manifest_path, _ = lib.save_manifest(folder / "sfx_manifest.json", embeddings_format="npz")
+
+    failing = FailingClapEmbedder(model_id="fake/offline-clap", dim=4)
+    cfg = Config(
+        use_clap=None,  # auto-CLAP enables because clap_available() + matching embeddings
+        clap_model="fake/offline-clap",
+        sfx_libraries=[str(manifest_path)],
+    )
+    with patch("foley_forge.sfx.clap.clap_available", return_value=True):
+        summary = run(
+            str(sample_video),
+            cfg,
+            tmp_path / "out_offline_fallback",
+            clap_embedder=failing,
+        )
+
+    assert summary["cues"] >= 2
+    assert summary["placed"] >= 2
+    assert all(c.sfx is not None and c.sfx.match_type != "clap" for c in summary["result"].cues)
+    # Must attempt embed_text only once, then disable CLAP for all remaining cues
+    assert len(failing.text_calls) == 1
+    assert failing.audio_calls == []
+
+
+@requires_ffmpeg
+def test_cli_analyze_toml_use_clap_false_precedence(sample_video: Path, tmp_path: Path):
+    folder = _make_sfx_folder(tmp_path)
+    _write_wav(folder / "heavy_thud.wav", freq=180.0)
+    lib = SFXLibrary.from_folder(folder)
+    lib.compute_clap_embeddings(FakeClapEmbedder(model_id="fake/toml-off", dim=4))
+    lib.save_manifest(folder / "sfx_manifest.json", embeddings_format="npz")
+
+    toml_cfg = tmp_path / "foley.toml"
+    toml_cfg.write_text(
+        '[match]\nuse_clap = false\nclap_model = "fake/toml-off"\n',
+        encoding="utf-8",
+    )
+
+    # Omitting --use-clap / --no-use-clap on CLI must preserve TOML use_clap = false
+    out_toml_off = tmp_path / "cli_toml_off"
+    with (
+        patch("foley_forge.sfx.clap.clap_available", return_value=True),
+        patch("foley_forge.sfx.get_clap_embedder") as mock_get_off,
+    ):
+        res = runner.invoke(
+            app,
+            [
+                "analyze",
+                str(sample_video),
+                "-o",
+                str(out_toml_off),
+                "--config",
+                str(toml_cfg),
+                "--sfx-dir",
+                str(folder),
+                "--formats",
+                "otio",
+            ],
+        )
+    assert res.exit_code == 0, res.output
+    mock_get_off.assert_not_called()
+    narr = json.loads((out_toml_off / "scene_narrative.json").read_text(encoding="utf-8"))
+    assert len(narr["cues"]) >= 1
+    assert all(c["sfx"]["match_type"] != "clap" for c in narr["cues"] if c.get("sfx"))
+
+    # Explicit CLI --use-clap overrides TOML use_clap = false
+    out_cli_override = tmp_path / "cli_override_on"
+    fake_on = FakeClapEmbedder(model_id="fake/toml-off", dim=4)
+    with (
+        patch("foley_forge.sfx.clap.clap_available", return_value=True),
+        patch("foley_forge.sfx.get_clap_embedder", return_value=fake_on) as mock_get_on,
+    ):
+        res_on = runner.invoke(
+            app,
+            [
+                "analyze",
+                str(sample_video),
+                "-o",
+                str(out_cli_override),
+                "--config",
+                str(toml_cfg),
+                "--sfx-dir",
+                str(folder),
+                "--use-clap",
+                "--formats",
+                "otio",
+            ],
+        )
+    assert res_on.exit_code == 0, res_on.output
+    mock_get_on.assert_called_once_with(model_id="fake/toml-off")
+    narr_on = json.loads((out_cli_override / "scene_narrative.json").read_text(encoding="utf-8"))
+    assert any(c["sfx"]["match_type"] == "clap" for c in narr_on["cues"] if c.get("sfx"))
