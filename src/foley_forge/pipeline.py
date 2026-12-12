@@ -2,15 +2,30 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from .backends import get_backend
 from .config import Config
 from .exporters import write_exports
 from .ingest import VideoInfo, extract_audio, probe
-from .models import AnalysisResult, Cue, SceneObservation, Timeline, TimelineClip
+from .models import (
+    VALID_REVIEW_MODES,
+    AnalysisResult,
+    Cue,
+    SceneObservation,
+    Timeline,
+    TimelineClip,
+    classify_cue_review_status,
+)
 from .sampling import detect_scenes, sample_frames
-from .sfx import SFXLibrary, match_event
+from .sfx import (
+    ClapEmbedder,
+    ClapUnavailableError,
+    SFXLibrary,
+    get_clap_embedder,
+    match_event,
+)
 
 # Interactions with these labels shouldn't win a cue over a more specific one nearby.
 _GENERIC = {"movement", "impact"}
@@ -19,9 +34,21 @@ _DEFAULT_SFX_DURATION = 0.5
 
 def load_library(config: Config) -> SFXLibrary:
     lib = SFXLibrary.bundled()
-    for folder in config.sfx_libraries:
-        if Path(folder).exists():
-            lib.extend(SFXLibrary.from_folder(folder))
+    for entry in config.sfx_libraries:
+        p = Path(entry)
+        if not p.exists():
+            continue
+        if p.is_file() and p.suffix.lower() == ".json":
+            lib.extend(SFXLibrary.load_manifest(p))
+        elif p.is_dir():
+            manifest = p / "sfx_manifest.json"
+            alt_manifest = p / "manifest.json"
+            if manifest.is_file():
+                lib.extend(SFXLibrary.load_manifest(manifest))
+            elif alt_manifest.is_file():
+                lib.extend(SFXLibrary.load_manifest(alt_manifest))
+            else:
+                lib.extend(SFXLibrary.from_folder(p))
     return lib
 
 
@@ -95,6 +122,21 @@ def _snap(t: float, onsets: list[float], window: float) -> tuple[float, bool]:
     return t, False
 
 
+def route_cues(cues: list[Cue], config: Config) -> None:
+    """Annotate every cue's ``review_status`` (``"auto"`` vs ``"needs_review"``)."""
+    if config.review_mode not in VALID_REVIEW_MODES:
+        raise ValueError(
+            f"Invalid review_mode {config.review_mode!r} "
+            f"(choose from {', '.join(VALID_REVIEW_MODES)})"
+        )
+    if not (math.isfinite(config.auto_threshold) and 0.0 <= config.auto_threshold <= 1.0):
+        raise ValueError(
+            f"auto_threshold must be within [0.0, 1.0], got {config.auto_threshold}"
+        )
+    for cue in cues:
+        cue.review_status = classify_cue_review_status(cue, config.auto_threshold)
+
+
 def build_timeline(info: VideoInfo, cues: list[Cue], config: Config) -> Timeline:
     timeline = Timeline(
         fps=info.fps or 30.0,
@@ -111,8 +153,11 @@ def build_timeline(info: VideoInfo, cues: list[Cue], config: Config) -> Timeline
             duration=info.duration or 0.0,
             kind="video",
         ))
+    auto_only = config.review_mode == "review"
     for cue in cues:
         if not cue.sfx:
+            continue
+        if auto_only and cue.review_status != "auto":
             continue
         dur = cue.sfx.duration or _DEFAULT_SFX_DURATION
         timeline.add(TimelineClip(
@@ -127,8 +172,24 @@ def build_timeline(info: VideoInfo, cues: list[Cue], config: Config) -> Timeline
     return timeline
 
 
-def analyze(video_path: str, config: Config, outdir: str | Path) -> AnalysisResult:
-    """Run ingest -> scenes -> sample -> caption -> fuse -> match -> timeline."""
+def analyze(
+    video_path: str,
+    config: Config,
+    outdir: str | Path,
+    *,
+    clap_embedder: ClapEmbedder | None = None,
+) -> AnalysisResult:
+    """Run ingest -> scenes -> sample -> caption -> fuse -> match -> route -> timeline."""
+    if config.review_mode not in VALID_REVIEW_MODES:
+        raise ValueError(
+            f"Invalid review_mode {config.review_mode!r} "
+            f"(choose from {', '.join(VALID_REVIEW_MODES)})"
+        )
+    if not (math.isfinite(config.auto_threshold) and 0.0 <= config.auto_threshold <= 1.0):
+        raise ValueError(
+            f"auto_threshold must be within [0.0, 1.0], got {config.auto_threshold}"
+        )
+
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     info = probe(video_path)
@@ -155,9 +216,27 @@ def analyze(video_path: str, config: Config, outdir: str | Path) -> AnalysisResu
     cues = fuse(observations, onsets, config, beats=beats, cuts=cuts)
 
     library = load_library(config)
+    active_embedder = clap_embedder
+    if config.use_clap and active_embedder is None:
+        try:
+            active_embedder = get_clap_embedder(model_id=config.clap_model)
+        except ClapUnavailableError:
+            active_embedder = None
+
     for cue in cues:
-        cue.sfx = match_event(cue.event, library, config.min_score, config.commercial)
+        cue.sfx = match_event(
+            cue.event,
+            library,
+            config.min_score,
+            config.commercial,
+            use_clap=config.use_clap and active_embedder is not None,
+            clap_embedder=active_embedder,
+            clap_model=config.clap_model,
+            query_text=cue.description,
+        )
         cue.gain_db = config.gain_db
+
+    route_cues(cues, config)
 
     timeline = build_timeline(info, cues, config)
     result = AnalysisResult(
@@ -173,16 +252,24 @@ def analyze(video_path: str, config: Config, outdir: str | Path) -> AnalysisResu
         beats=beats,
         cues=cues,
         timeline=timeline,
+        auto_threshold=config.auto_threshold,
+        review_mode=config.review_mode,
     )
     return result
 
 
-def run(video_path: str, config: Config, outdir: str | Path) -> dict:
+def run(
+    video_path: str,
+    config: Config,
+    outdir: str | Path,
+    *,
+    clap_embedder: ClapEmbedder | None = None,
+) -> dict:
     """Full run: analyze, write narrative/credits/exports, and optionally enhance audio."""
     from .narrative import write_credits, write_narrative
 
     outdir = Path(outdir)
-    result = analyze(video_path, config, outdir)
+    result = analyze(video_path, config, outdir, clap_embedder=clap_embedder)
     narrative_paths = write_narrative(result, outdir)
     credits_path = write_credits(result, outdir)
     export_paths = write_exports(
@@ -190,7 +277,9 @@ def run(video_path: str, config: Config, outdir: str | Path) -> dict:
         include_source_video=config.include_source_video,
         audio_role=config.audio_role,
     )
-    placed = sum(1 for c in result.cues if c.sfx)
+    placed = len(result.timeline.audio_clips) if result.timeline else sum(1 for c in result.cues if c.sfx)
+    auto_cues = sum(1 for c in result.cues if c.review_status == "auto")
+    needs_review_cues = sum(1 for c in result.cues if c.review_status == "needs_review")
     summary: dict = {
         "result": result,
         "narrative": narrative_paths,
@@ -198,6 +287,10 @@ def run(video_path: str, config: Config, outdir: str | Path) -> dict:
         "exports": export_paths,
         "cues": len(result.cues),
         "placed": placed,
+        "auto_cues": auto_cues,
+        "needs_review_cues": needs_review_cues,
+        "review_mode": config.review_mode,
+        "auto_threshold": config.auto_threshold,
         "onsets": len(result.onsets),
         "cuts": len(result.cuts),
         "beats": len(result.beats),

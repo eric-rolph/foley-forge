@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import tempfile
 from pathlib import Path
@@ -48,13 +49,28 @@ def analyze(
                                              help="Beat snap tolerance in seconds (default: 0.12)."),
     enhance_mix: bool | None = typer.Option(None, "--enhance/--no-enhance",
                                             help="Render an auto-ducked, loudnorm-normalized mix WAV."),
+    review_mode: str | None = typer.Option(None, "--review-mode",
+                                           help="Cue routing mode: auto (place all matched cues) | review (export auto cues only, hold needs_review for review UI)."),
+    auto_threshold: float | None = typer.Option(None, "--auto-threshold",
+                                                help="Confidence threshold in [0.0, 1.0] for auto vs. needs_review routing (default: 0.75; LAION-CLAP cosine scores typically sit around 0.25-0.55 vs. higher lexical scores)."),
+    use_clap: bool | None = typer.Option(None, "--use-clap/--no-use-clap",
+                                         help="Enable CLAP semantic SFX matching (uses precomputed index-sfx embeddings; falls back to lexical if unavailable)."),
+    clap_model: str | None = typer.Option(None, "--clap-model",
+                                          help="CLAP model id for semantic matching (default: laion/clap-htsat-unfused)."),
+    sfx_dir: Path | None = typer.Option(None, "--sfx-dir",
+                                        help="Optional extra SFX library folder or manifest JSON to include."),
 ):
     """Analyze VIDEO and write a scene narrative + SFX timeline into OUT."""
     from .enhance.transitions import VALID_TRANSITION_STYLES
     from .ingest import FFmpegNotFound
+    from .models import VALID_REVIEW_MODES
     from .pipeline import run
 
-    cfg = Config.load(config)
+    try:
+        cfg = Config.load(config)
+    except ValueError as e:
+        console.print(f"[red]config error:[/] {escape(str(e))}")
+        raise typer.Exit(code=2) from e
     if backend:
         cfg.backend = backend
     if sample_fps is not None:
@@ -80,6 +96,31 @@ def analyze(
         cfg.beat_window = beat_window
     if enhance_mix is not None:
         cfg.enhance_audio = enhance_mix
+    if review_mode is not None:
+        norm_mode = review_mode.strip().lower()
+        if norm_mode not in VALID_REVIEW_MODES:
+            console.print(
+                f"[red]invalid review mode:[/] {escape(review_mode)} "
+                f"(choose from {', '.join(VALID_REVIEW_MODES)})"
+            )
+            raise typer.Exit(code=2)
+        cfg.review_mode = norm_mode
+    if auto_threshold is not None:
+        if not (math.isfinite(auto_threshold) and 0.0 <= auto_threshold <= 1.0):
+            console.print(
+                f"[red]invalid auto-threshold:[/] {auto_threshold} (must be within [0.0, 1.0])"
+            )
+            raise typer.Exit(code=2)
+        cfg.auto_threshold = auto_threshold
+    if use_clap is not None:
+        cfg.use_clap = use_clap
+    if clap_model is not None:
+        cfg.clap_model = clap_model
+    if sfx_dir is not None:
+        if not sfx_dir.exists():
+            console.print(f"[red]sfx-dir not found:[/] {escape(str(sfx_dir))}")
+            raise typer.Exit(code=2)
+        cfg.sfx_libraries.append(str(sfx_dir))
 
     # Backend connection overrides.
     if base_url:
@@ -95,6 +136,9 @@ def analyze(
     except FFmpegNotFound as e:
         console.print(f"[red]ffmpeg error:[/] {e}")
         raise typer.Exit(code=2) from e
+    except ValueError as e:
+        console.print(f"[red]analyze error:[/] {escape(str(e))}")
+        raise typer.Exit(code=2) from e
 
     _print_summary(summary, out)
 
@@ -106,6 +150,10 @@ def _print_summary(summary: dict, out: Path) -> None:
         extras.append(f"{summary['cuts']} cuts")
     if summary.get("beats"):
         extras.append(f"{summary['beats']} beats")
+    if "auto_cues" in summary and "needs_review_cues" in summary:
+        extras.append(
+            f"auto={summary['auto_cues']}, needs_review={summary['needs_review_cues']}"
+        )
     extra_str = (" - " + " - ".join(extras)) if extras else ""
     console.print(
         f"\n[green]done[/] {summary['placed']}/{summary['cues']} cues placed "
@@ -121,6 +169,11 @@ def _print_summary(summary: dict, out: Path) -> None:
     if "enhance" in summary and summary["enhance"].get("success"):
         table.add_row("enhanced mix", str(summary["enhance"]["output_path"]))
     console.print(table)
+    if summary.get("needs_review_cues", 0) > 0:
+        console.print(
+            f"\n[yellow]{summary['needs_review_cues']} cue(s) flagged for review[/] "
+            f"— run [bold]foley-forge review {summary['narrative']['json']}[/]"
+        )
     console.print(f"\nOpen [bold]{out / 'drop.xml'}[/] in DaVinci Resolve / Premiere, "
                   f"or [bold]{out / 'drop.fcpxml'}[/] in Final Cut.")
 
@@ -1005,6 +1058,10 @@ def review(
         None, "--sfx-dir",
         help="Optional extra SFX library folder to serve alongside built-in starter SFX.",
     ),
+    auto_threshold: float | None = typer.Option(
+        None, "--auto-threshold",
+        help="Optional confidence threshold override in [0.0, 1.0] for auto vs. needs_review routing.",
+    ),
     no_browser: bool = typer.Option(
         False, "--no-browser",
         help="Start the local server without opening a web browser.",
@@ -1015,6 +1072,11 @@ def review(
 
     if sfx_dir is not None and not sfx_dir.exists():
         console.print(f"[red]sfx-dir not found:[/] {escape(str(sfx_dir))}")
+        raise typer.Exit(code=2)
+    if auto_threshold is not None and not (math.isfinite(auto_threshold) and 0.0 <= auto_threshold <= 1.0):
+        console.print(
+            f"[red]invalid auto-threshold:[/] {auto_threshold} (must be within [0.0, 1.0])"
+        )
         raise typer.Exit(code=2)
 
     url = f"http://{host}:{port}"
@@ -1028,6 +1090,7 @@ def review(
             host=host,
             port=port,
             sfx_dir=sfx_dir,
+            auto_threshold=auto_threshold,
             open_browser=not no_browser,
             quiet=True,
         )
@@ -1054,13 +1117,54 @@ def index_sfx(
     folder: Path = typer.Argument(..., exists=True, file_okay=False, help="Folder of audio files."),
     out: Path = typer.Option(Path("sfx_manifest.json"), "--out", "-o", help="Manifest output path."),
     license: str = typer.Option("CC0-1.0", "--license", help="License to record for these files."),
+    embed_clap: bool = typer.Option(
+        False, "--embed-clap/--no-embed-clap",
+        help="Precompute normalized CLAP audio embeddings alongside the manifest (requires .[clap]).",
+    ),
+    clap_model: str = typer.Option(
+        "laion/clap-htsat-unfused", "--clap-model",
+        help="CLAP model identifier used when --embed-clap is enabled.",
+    ),
+    embeddings_format: str = typer.Option(
+        "npz", "--embeddings-format",
+        help="Embedding storage format when --embed-clap is enabled: npz (sidecar) | json (inline).",
+    ),
 ):
-    """Build an SFX manifest from a folder (tags derived from filenames)."""
-    from .sfx import SFXLibrary
+    """Build an SFX manifest from a folder (optionally precomputing CLAP embeddings)."""
+    from .sfx import (
+        VALID_EMBEDDINGS_FORMATS,
+        ClapUnavailableError,
+        SFXLibrary,
+        get_clap_embedder,
+    )
+
+    norm_fmt = embeddings_format.strip().lower()
+    if norm_fmt not in VALID_EMBEDDINGS_FORMATS:
+        console.print(
+            f"[red]invalid embeddings-format:[/] {escape(embeddings_format)} "
+            f"(choose from {', '.join(VALID_EMBEDDINGS_FORMATS)})"
+        )
+        raise typer.Exit(code=2)
 
     lib = SFXLibrary.from_folder(folder, license=license)
-    out.write_text(json.dumps(lib.to_manifest(), indent=2), encoding="utf-8")
-    console.print(f"[green]done[/] indexed {len(lib)} sounds -> {out}")
+    embedded_count = 0
+    if embed_clap:
+        try:
+            embedder = get_clap_embedder(model_id=clap_model)
+        except ClapUnavailableError as e:
+            console.print(f"[red]CLAP unavailable:[/] {escape(str(e))}")
+            raise typer.Exit(code=2) from e
+        embedded_count = lib.compute_clap_embeddings(embedder)
+
+    manifest_path, sidecar_path = lib.save_manifest(out, embeddings_format=norm_fmt)
+    if embed_clap:
+        extra = f" + {sidecar_path}" if sidecar_path else " (inline JSON)"
+        console.print(
+            f"[green]done[/] indexed {len(lib)} sounds ({embedded_count} CLAP embeddings, "
+            f"model={escape(clap_model)}) -> {manifest_path}{extra}"
+        )
+    else:
+        console.print(f"[green]done[/] indexed {len(lib)} sounds -> {manifest_path}")
 
 
 @app.command()

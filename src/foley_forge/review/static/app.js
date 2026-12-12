@@ -5,25 +5,31 @@
     timeline: null,
     selectedIndex: null,
     filter: "all",
+    routingFilter: "all",
     query: "",
   };
 
   const els = {
     projectMeta: document.getElementById("project-meta"),
+    statAuto: document.getElementById("stat-auto"),
+    statNeedsReview: document.getElementById("stat-needs-review"),
     statAccepted: document.getElementById("stat-accepted"),
     statPending: document.getElementById("stat-pending"),
     statRejected: document.getElementById("stat-rejected"),
+    btnAcceptAuto: document.getElementById("btn-accept-auto"),
     exportFormat: document.getElementById("export-format"),
     btnExport: document.getElementById("btn-export"),
     timelineRuler: document.getElementById("timeline-ruler"),
     timelineCuts: document.getElementById("timeline-cuts"),
     timelinePins: document.getElementById("timeline-pins"),
+    routingFilterGroup: document.getElementById("routing-filter-group"),
     filterGroup: document.getElementById("filter-group"),
     cueSearch: document.getElementById("cue-search"),
     cueList: document.getElementById("cue-list"),
     inspectorEmpty: document.getElementById("inspector-empty"),
     inspectorBody: document.getElementById("inspector-body"),
     inspEvent: document.getElementById("insp-event"),
+    inspRouting: document.getElementById("insp-routing"),
     inspTc: document.getElementById("insp-tc"),
     inspStatus: document.getElementById("insp-status"),
     inspDesc: document.getElementById("insp-desc"),
@@ -81,13 +87,25 @@
     return state.timeline.cues.find((c) => c.index === state.selectedIndex) || null;
   }
 
+  function formatRoutingBadge(cue) {
+    const isAuto = cue.review_status === "auto";
+    const score = typeof cue.routing_score === "number" ? cue.routing_score : (cue.confidence || 0);
+    const pct = Math.round(score * 100);
+    return {
+      isAuto,
+      label: `${isAuto ? "AUTO" : "REVIEW"} ${pct}%`,
+      cls: isAuto ? "routing-badge routing-auto" : "routing-badge routing-review",
+    };
+  }
+
   function getFilteredCues() {
     if (!state.timeline) return [];
     const q = state.query.trim().toLowerCase();
     return state.timeline.cues.filter((cue) => {
+      if (state.routingFilter !== "all" && cue.review_status !== state.routingFilter) return false;
       if (state.filter !== "all" && cue.status !== state.filter) return false;
       if (!q) return true;
-      const hay = `${cue.event} ${cue.description} ${cue.sfx ? cue.sfx.name : ""}`.toLowerCase();
+      const hay = `${cue.event} ${cue.description} ${cue.sfx ? cue.sfx.name : ""} ${cue.review_status || ""}`.toLowerCase();
       return hay.includes(q);
     });
   }
@@ -95,8 +113,11 @@
   function renderHeader() {
     const tl = state.timeline;
     const res = Array.isArray(tl.resolution) ? `${tl.resolution[0]}x${tl.resolution[1]}` : "";
+    const thresh = typeof tl.auto_threshold === "number" ? `· auto >= ${Math.round(tl.auto_threshold * 100)}%` : "";
     els.projectMeta.textContent =
-      `${tl.project_name} · ${tl.duration.toFixed(2)}s @ ${tl.fps.toFixed(2)}fps ${res ? "· " + res : ""}`;
+      `${tl.project_name} · ${tl.duration.toFixed(2)}s @ ${tl.fps.toFixed(2)}fps ${res ? "· " + res : ""} ${thresh}`.trim();
+    els.statAuto.textContent = tl.stats.auto ?? 0;
+    els.statNeedsReview.textContent = tl.stats.needs_review ?? 0;
     els.statAccepted.textContent = tl.stats.accepted;
     els.statPending.textContent = tl.stats.pending;
     els.statRejected.textContent = tl.stats.rejected;
@@ -162,9 +183,29 @@
 
       const mainCol = document.createElement("div");
       const sfxName = cue.sfx ? cue.sfx.name : "Unassigned";
-      mainCol.innerHTML =
-        `<div class="cue-main-title"><span>${cue.event}</span><span class="muted">${cue.gain_db.toFixed(1)} dB</span></div>` +
-        `<div class="cue-sfx-name">${sfxName} &middot; ${cue.source}</div>`;
+      const routing = formatRoutingBadge(cue);
+
+      const titleDiv = document.createElement("div");
+      titleDiv.className = "cue-main-title";
+
+      const evSpan = document.createElement("span");
+      evSpan.textContent = cue.event;
+
+      const routeSpan = document.createElement("span");
+      routeSpan.className = routing.cls;
+      routeSpan.textContent = routing.label;
+
+      const gainSpan = document.createElement("span");
+      gainSpan.className = "muted";
+      gainSpan.textContent = `${cue.gain_db.toFixed(1)} dB`;
+
+      titleDiv.append(evSpan, routeSpan, gainSpan);
+
+      const subDiv = document.createElement("div");
+      subDiv.className = "cue-sfx-name";
+      subDiv.textContent = `${sfxName} · ${cue.source}`;
+
+      mainCol.append(titleDiv, subDiv);
 
       const actions = document.createElement("div");
       actions.className = "cue-quick-actions";
@@ -227,11 +268,17 @@
     els.inspectorEmpty.classList.add("hidden");
     els.inspectorBody.classList.remove("hidden");
 
+    const routing = formatRoutingBadge(cue);
     els.inspEvent.textContent = cue.event;
+    els.inspRouting.textContent = routing.label;
+    els.inspRouting.className = routing.cls;
     els.inspTc.textContent = `${formatTimecode(cue.t, state.timeline.fps)} (${cue.t.toFixed(3)}s)`;
     els.inspStatus.textContent = cue.status;
     els.inspStatus.className = `status-tag ${cue.status}`;
-    els.inspDesc.textContent = cue.description || `Source: ${cue.source} · Confidence ${(cue.confidence * 100).toFixed(0)}%`;
+    const matchInfo = cue.sfx ? `Match ${cue.sfx.match_type || "lexical"} ${(cue.sfx.score * 100).toFixed(0)}%` : "Unmatched";
+    els.inspDesc.textContent = cue.description
+      ? `${cue.description} (${matchInfo})`
+      : `Source: ${cue.source} · Confidence ${(cue.confidence * 100).toFixed(0)}% · ${matchInfo}`;
     els.inspTime.value = cue.t.toFixed(3);
     els.inspGain.value = cue.gain_db;
     els.inspGainVal.textContent = `${cue.gain_db.toFixed(1)} dB`;
@@ -250,7 +297,11 @@
       const div = document.createElement("div");
       div.className = "scene-item";
       const t = typeof sc.t === "number" ? sc.t : 0;
-      div.innerHTML = `<span class="scene-t">${formatTimecode(t, state.timeline.fps)}</span>${sc.description || ""}`;
+      const tsSpan = document.createElement("span");
+      tsSpan.className = "scene-t";
+      tsSpan.textContent = formatTimecode(t, state.timeline.fps);
+      div.appendChild(tsSpan);
+      div.appendChild(document.createTextNode(sc.description || ""));
       els.sceneList.appendChild(div);
     });
   }
@@ -288,6 +339,31 @@
       }
       state.timeline.stats = data.stats;
       renderAll();
+    } catch (err) {
+      showToast(`Error: ${err.message}`);
+    }
+  }
+
+  async function acceptAllAuto() {
+    try {
+      const res = await fetch("/api/cues/accept-auto", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "Failed to accept auto cues");
+        return;
+      }
+      state.timeline.cues = data.cues;
+      state.timeline.stats = data.stats;
+      renderAll();
+      if (data.updated_count > 0) {
+        showToast(`Accepted ${data.updated_count} auto cue(s)`);
+      } else {
+        showToast("All auto cues are already accepted");
+      }
     } catch (err) {
       showToast(`Error: ${err.message}`);
     }
@@ -332,6 +408,15 @@
   }
 
   // Event wiring
+  els.routingFilterGroup.addEventListener("click", (e) => {
+    const btn = e.target.closest(".filter-btn");
+    if (!btn) return;
+    state.routingFilter = btn.dataset.routing;
+    els.routingFilterGroup.querySelectorAll(".filter-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    renderCueList();
+  });
+
   els.filterGroup.addEventListener("click", (e) => {
     const btn = e.target.closest(".filter-btn");
     if (!btn) return;
@@ -340,6 +425,8 @@
     btn.classList.add("active");
     renderCueList();
   });
+
+  els.btnAcceptAuto.addEventListener("click", acceptAllAuto);
 
   els.cueSearch.addEventListener("input", (e) => {
     state.query = e.target.value;

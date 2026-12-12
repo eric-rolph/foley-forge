@@ -30,10 +30,15 @@ min_gap = 0.20         # seconds: merge/deduplicate cues closer than this
 min_confidence = 0.35  # drop interactions below this confidence
 
 [match]
-use_clap = false       # PLANNED (roadmap): CLAP semantic matching; currently a no-op
+use_clap = false       # enable CLAP semantic SFX matching (uses precomputed embeddings from index-sfx --embed-clap; falls back to lexical if .[clap] is not installed)
+clap_model = "laion/clap-htsat-unfused"  # HuggingFace CLAP model id for semantic matching
 min_score = 0.20       # drop SFX matches weaker than this
 gain_db = -6.0         # default gain applied to placed SFX clips
 commercial = true      # true excludes CC-BY-NC sounds and warns on attribution-required assets
+
+[review]
+mode = "auto"          # auto (export all matched cues + annotate review_status) | review (export auto cues only, hold needs_review cues for `foley-forge review`)
+auto_threshold = 0.75  # effective confidence >= threshold -> "auto", else "needs_review" (note: LAION-CLAP cosine scores typically sit lower, ~0.25-0.55, than lexical scores)
 
 [export]
 formats = ["fcp7xml", "fcpxml", "edl"]   # any of: fcp7xml, fcpxml, edl, otio

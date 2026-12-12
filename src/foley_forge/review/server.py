@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import mimetypes
 import threading
 import urllib.parse
@@ -19,7 +20,13 @@ from ..exporters import (
     export_fcp7xml,
     export_fcpxml,
 )
-from ..models import Timeline, TimelineClip
+from ..models import (
+    DEFAULT_AUTO_THRESHOLD,
+    VALID_CUE_REVIEW_STATUSES,
+    Timeline,
+    TimelineClip,
+    classify_cue_dict_review_status,
+)
 from ..sfx.library import SFXAsset, SFXLibrary, _wav_duration
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -120,6 +127,7 @@ class ReviewSession:
         timeline_path: str | Path | None = None,
         sfx_dir: str | Path | None = None,
         export_dir: str | Path | None = None,
+        auto_threshold: float | None = None,
     ) -> None:
         self._lock = threading.Lock()
         self.timeline_path = Path(timeline_path).resolve() if timeline_path else None
@@ -128,6 +136,46 @@ class ReviewSession:
             if export_dir
             else (self.timeline_path.parent if self.timeline_path else Path.cwd())
         )
+
+        if auto_threshold is not None:
+            if isinstance(auto_threshold, bool):
+                raise ValueError(
+                    f"auto_threshold must be within [0.0, 1.0], got {auto_threshold!r}"
+                )
+            try:
+                val = float(auto_threshold)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"auto_threshold must be within [0.0, 1.0], got {auto_threshold!r}"
+                ) from exc
+            if not (math.isfinite(val) and 0.0 <= val <= 1.0):
+                raise ValueError(
+                    f"auto_threshold must be within [0.0, 1.0], got {auto_threshold}"
+                )
+            self.auto_threshold = val
+            explicit_threshold = True
+        else:
+            raw_thresh = timeline_data.get("auto_threshold")
+            if raw_thresh is None:
+                self.auto_threshold = DEFAULT_AUTO_THRESHOLD
+            else:
+                if isinstance(raw_thresh, bool):
+                    raise ValueError(
+                        f"auto_threshold must be within [0.0, 1.0], got {raw_thresh!r}"
+                    )
+                try:
+                    val = float(raw_thresh)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"auto_threshold must be within [0.0, 1.0], got {raw_thresh!r}"
+                    ) from exc
+                if not (math.isfinite(val) and 0.0 <= val <= 1.0):
+                    raise ValueError(
+                        f"auto_threshold must be within [0.0, 1.0], got {raw_thresh}"
+                    )
+                self.auto_threshold = val
+            explicit_threshold = False
+        self.review_mode = str(timeline_data.get("review_mode") or "auto")
 
         self.video_path = str(timeline_data.get("video_path") or "")
         self.project_name = str(
@@ -170,9 +218,30 @@ class ReviewSession:
             cue["gain_db"] = round(float(cue.get("gain_db", -6.0)), 2)
             sfx = cue.get("sfx")
             cue["sfx"] = copy.deepcopy(sfx) if isinstance(sfx, dict) else None
+
+            raw_review_status = str(cue.get("review_status") or "").strip().lower()
+            has_explicit_review_status = raw_review_status in VALID_CUE_REVIEW_STATUSES
+            derived_review_status, routing_score = classify_cue_dict_review_status(
+                cue,
+                self.auto_threshold,
+            )
+            cue["routing_score"] = routing_score
+            if explicit_threshold:
+                cue["review_status"] = derived_review_status
+            elif has_explicit_review_status:
+                cue["review_status"] = raw_review_status
+            else:
+                cue["review_status"] = derived_review_status
+
             status = str(cue.get("status") or "").strip().lower()
             if status not in VALID_REVIEW_STATUSES:
-                status = "accepted" if cue["sfx"] is not None else "pending"
+                if cue["sfx"] is None:
+                    status = "pending"
+                elif explicit_threshold or has_explicit_review_status:
+                    status = "accepted" if cue["review_status"] == "auto" else "pending"
+                else:
+                    # Backward-compatible default for legacy timeline JSONs lacking review_status.
+                    status = "accepted"
             cue["status"] = status
             self.cues.append(cue)
 
@@ -197,6 +266,7 @@ class ReviewSession:
         *,
         sfx_dir: str | Path | None = None,
         export_dir: str | Path | None = None,
+        auto_threshold: float | None = None,
     ) -> ReviewSession:
         p = Path(timeline_json)
         if not p.exists():
@@ -209,6 +279,7 @@ class ReviewSession:
             timeline_path=p,
             sfx_dir=sfx_dir,
             export_dir=export_dir,
+            auto_threshold=auto_threshold,
         )
 
     def _rebuild_asset_index(self) -> None:
@@ -233,11 +304,15 @@ class ReviewSession:
         accepted = sum(1 for c in self.cues if c["status"] == "accepted")
         rejected = sum(1 for c in self.cues if c["status"] == "rejected")
         pending = sum(1 for c in self.cues if c["status"] == "pending")
+        auto_count = sum(1 for c in self.cues if c.get("review_status") == "auto")
+        needs_review_count = sum(1 for c in self.cues if c.get("review_status") == "needs_review")
         return {
             "total": len(self.cues),
             "accepted": accepted,
             "rejected": rejected,
             "pending": pending,
+            "auto": auto_count,
+            "needs_review": needs_review_count,
         }
 
     def _serialize_cue_unlocked(self, index: int) -> dict[str, Any]:
@@ -284,6 +359,8 @@ class ReviewSession:
                 "duration": self.duration,
                 "resolution": [self.width, self.height],
                 "backend": self.backend,
+                "review_mode": self.review_mode,
+                "auto_threshold": self.auto_threshold,
                 "cues": [self._serialize_cue_unlocked(i) for i in range(len(self.cues))],
                 "scenes": copy.deepcopy(self.scenes),
                 "cuts": list(self.cuts),
@@ -328,21 +405,28 @@ class ReviewSession:
 
             if "t" in patch or "time" in patch:
                 raw_t = patch.get("t", patch.get("time"))
+                if isinstance(raw_t, bool):
+                    raise ValueError(f"Invalid cue time: {raw_t!r}")
                 try:
                     new_t = float(raw_t)
                 except (TypeError, ValueError) as exc:
                     raise ValueError(f"Invalid cue time: {raw_t!r}") from exc
-                if new_t < 0.0:
-                    raise ValueError(f"Cue time must be >= 0.0, got {new_t}")
+                if not math.isfinite(new_t) or new_t < 0.0:
+                    raise ValueError(f"Cue time must be finite and >= 0.0, got {new_t}")
                 cue["t"] = round(new_t, 4)
 
             if "gain_db" in patch:
+                raw_gain = patch["gain_db"]
+                if isinstance(raw_gain, bool):
+                    raise ValueError(f"Invalid gain_db: {raw_gain!r}")
                 try:
-                    new_gain = float(patch["gain_db"])
+                    new_gain = float(raw_gain)
                 except (TypeError, ValueError) as exc:
-                    raise ValueError(f"Invalid gain_db: {patch['gain_db']!r}") from exc
-                if new_gain < -60.0 or new_gain > 24.0:
-                    raise ValueError(f"gain_db must be within [-60.0, 24.0], got {new_gain}")
+                    raise ValueError(f"Invalid gain_db: {raw_gain!r}") from exc
+                if not math.isfinite(new_gain) or new_gain < -60.0 or new_gain > 24.0:
+                    raise ValueError(
+                        f"gain_db must be finite and within [-60.0, 24.0], got {new_gain}"
+                    )
                 cue["gain_db"] = round(new_gain, 2)
 
             if "event" in patch and patch["event"] is not None:
@@ -375,9 +459,27 @@ class ReviewSession:
                     }
                 else:
                     raise ValueError("sfx_id / sfx must be a catalog asset id string or null.")
+                cue["review_status"], cue["routing_score"] = classify_cue_dict_review_status(
+                    cue, self.auto_threshold
+                )
 
             return {
                 "cue": self._serialize_cue_unlocked(index),
+                "stats": self._stats_unlocked(),
+            }
+
+    def accept_all_auto(self) -> dict[str, Any]:
+        """Mark every pending ``auto``-routed cue with a matched SFX as ``accepted``."""
+        with self._lock:
+            updated = 0
+            for cue in self.cues:
+                if cue.get("review_status") == "auto" and cue.get("sfx") is not None:
+                    if cue["status"] == "pending":
+                        cue["status"] = "accepted"
+                        updated += 1
+            return {
+                "updated_count": updated,
+                "cues": [self._serialize_cue_unlocked(i) for i in range(len(self.cues))],
                 "stats": self._stats_unlocked(),
             }
 
@@ -657,6 +759,11 @@ class _ReviewRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        if path == "/api/cues/accept-auto":
+            result = self.server.session.accept_all_auto()
+            self._send_json(result)
+            return
+
         if path.startswith("/api/cues/"):
             idx_str = path[len("/api/cues/") :].strip("/")
             try:
@@ -705,6 +812,7 @@ def create_review_server(
     port: int = 8765,
     sfx_dir: str | Path | None = None,
     export_dir: str | Path | None = None,
+    auto_threshold: float | None = None,
     quiet: bool = True,
 ) -> ReviewServer:
     """Create a ready-to-serve :class:`ReviewServer` bound to ``(host, port)``."""
@@ -712,6 +820,7 @@ def create_review_server(
         timeline_json,
         sfx_dir=sfx_dir,
         export_dir=export_dir,
+        auto_threshold=auto_threshold,
     )
     return ReviewServer((host, port), session, quiet=quiet)
 
@@ -723,6 +832,7 @@ def serve_review(
     port: int = 8765,
     sfx_dir: str | Path | None = None,
     export_dir: str | Path | None = None,
+    auto_threshold: float | None = None,
     open_browser: bool = True,
     quiet: bool = True,
 ) -> None:
@@ -733,6 +843,7 @@ def serve_review(
         port=port,
         sfx_dir=sfx_dir,
         export_dir=export_dir,
+        auto_threshold=auto_threshold,
         quiet=quiet,
     )
     if open_browser:

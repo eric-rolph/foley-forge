@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import tomllib
+
+from .models import VALID_REVIEW_MODES
 
 
 @dataclass
@@ -25,9 +28,13 @@ class Config:
     min_confidence: float = 0.35
     # match
     use_clap: bool = False
+    clap_model: str = "laion/clap-htsat-unfused"
     min_score: float = 0.20
     gain_db: float = -6.0
     commercial: bool = True
+    # confidence-thresholded auto vs. review cue routing
+    review_mode: str = "auto"              # auto | review
+    auto_threshold: float = 0.75           # cues >= threshold -> "auto", else "needs_review"
     # export
     formats: list[str] = field(default_factory=lambda: ["fcp7xml", "fcpxml", "edl"])
     include_source_video: bool = True
@@ -77,9 +84,40 @@ class Config:
 
         m = data.get("match", {})
         cfg.use_clap = bool(m.get("use_clap", cfg.use_clap))
+        cfg.clap_model = str(m.get("clap_model", cfg.clap_model))
         cfg.min_score = float(m.get("min_score", cfg.min_score))
         cfg.gain_db = float(m.get("gain_db", cfg.gain_db))
         cfg.commercial = bool(m.get("commercial", cfg.commercial))
+
+        rv = data.get("review", {})
+        raw_mode = rv.get("mode", cfg.review_mode)
+        norm_mode = str(raw_mode).strip().lower()
+        if norm_mode not in VALID_REVIEW_MODES:
+            raise ValueError(
+                f"Invalid [review].mode {raw_mode!r} "
+                f"(choose from {', '.join(VALID_REVIEW_MODES)})"
+            )
+        cfg.review_mode = norm_mode
+
+        raw_thresh = rv.get("auto_threshold", cfg.auto_threshold)
+        if isinstance(raw_thresh, bool):
+            raise ValueError(
+                f"Invalid [review].auto_threshold {raw_thresh!r} "
+                "(must be a finite number within [0.0, 1.0])"
+            )
+        try:
+            thresh = float(raw_thresh)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Invalid [review].auto_threshold {raw_thresh!r} "
+                "(must be a finite number within [0.0, 1.0])"
+            ) from exc
+        if not (math.isfinite(thresh) and 0.0 <= thresh <= 1.0):
+            raise ValueError(
+                f"Invalid [review].auto_threshold {raw_thresh!r} "
+                "(must be a finite number within [0.0, 1.0])"
+            )
+        cfg.auto_threshold = thresh
 
         e = data.get("export", {})
         cfg.formats = list(e.get("formats", cfg.formats))

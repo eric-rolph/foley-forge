@@ -50,8 +50,9 @@ either sharpens that core or extends it into a broader "automated editing" assis
 - [ ] **Speaker diarization** — pyannote 3.1 (per-speaker SFX/duck lanes)
 
 ## Cross-cutting
-- [ ] CLAP semantic SFX ranking on by default (precompute embeddings at `index-sfx` time)
-- [ ] Confidence-thresholded auto vs. review modes
+- [x] Precomputed CLAP embeddings at `index-sfx` time (`--embed-clap`, `.clap.npz` sidecar / inline JSON) + semantic CLAP SFX matcher (`--use-clap`, graceful lexical fallback when `.[clap]` is not installed)
+- [ ] Enable CLAP semantic SFX ranking by default when `.[clap]` and cached embeddings are available
+- [x] Confidence-thresholded auto vs. review modes (`--review-mode auto|review`, `--auto-threshold`, timeline JSON `review_status`, and Review UI badges / filter / Accept All Auto)
 - [ ] OpenTimelineIO export path (`.[otio]`) for AAF/OTIO round-trip
 - [ ] Track the OpenCV 5.1+ `cv.dnn` VLM path (GPU, broader model set) and promote `opencv5` out of experimental
 - [ ] Package a one-file desktop build (PyInstaller) with bundled ffmpeg (LGPL) + whisper.cpp CPU binary
