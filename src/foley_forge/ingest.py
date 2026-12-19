@@ -15,8 +15,15 @@ from pathlib import Path
 
 from .timecode import normalize_fps
 
+DEFAULT_FFPROBE_TIMEOUT = 30.0
+DEFAULT_FFMPEG_TIMEOUT = 300.0
+
 
 class FFmpegNotFound(RuntimeError):
+    pass
+
+
+class FFmpegTimeout(TimeoutError, RuntimeError):
     pass
 
 
@@ -39,7 +46,7 @@ def _tool(name: str) -> str:
     return exe
 
 
-def probe(path: str) -> VideoInfo:
+def probe(path: str, *, timeout: float = DEFAULT_FFPROBE_TIMEOUT) -> VideoInfo:
     """Probe a video for fps, duration, resolution, and audio presence."""
     p = Path(path)
     if not p.exists():
@@ -49,7 +56,12 @@ def probe(path: str) -> VideoInfo:
         ffprobe, "-v", "error", "-print_format", "json",
         "-show_format", "-show_streams", str(p),
     ]
-    out = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    try:
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, check=True, timeout=timeout
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise FFmpegTimeout(f"ffprobe timed out after {timeout}s for {p}") from exc
     data = json.loads(out.stdout)
 
     vstream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
@@ -81,7 +93,13 @@ def probe(path: str) -> VideoInfo:
     )
 
 
-def extract_audio(path: str, out_wav: str, sample_rate: int = 16000) -> str | None:
+def extract_audio(
+    path: str,
+    out_wav: str,
+    sample_rate: int = 16000,
+    *,
+    timeout: float = DEFAULT_FFMPEG_TIMEOUT,
+) -> str | None:
     """Extract a mono PCM WAV for onset analysis. Returns None if there's no audio."""
     ffmpeg = _tool("ffmpeg")
     out = Path(out_wav)
@@ -91,7 +109,14 @@ def extract_audio(path: str, out_wav: str, sample_rate: int = 16000) -> str | No
         "-vn", "-ac", "1", "-ar", str(sample_rate),
         "-acodec", "pcm_s16le", str(out),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
     if proc.returncode != 0 or not out.exists() or out.stat().st_size == 0:
         return None
     return str(out)

@@ -541,6 +541,187 @@ def test_review_session_unit_defaults():
     assert payload["duration"] > 0
 
 
+def test_review_export_path_confinement_and_non_wav_assets(tmp_path: Path):
+    import http.client
+
+    timeline_path = _sample_timeline_json(tmp_path)
+    extra_sfx = tmp_path / "extra_sfx"
+    extra_sfx.mkdir()
+    _write_wav(extra_sfx / "good.wav", np.zeros(1600, dtype=np.float32), sr=16000)
+    # Non-WAV catalog assets (fake bytes) must not crash _wav_duration or catalog load.
+    mp3_path = extra_sfx / "ambient_whoosh.mp3"
+    mp3_path.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00fake-mp3-data")
+    flac_path = extra_sfx / "metal_hit.flac"
+    flac_path.write_bytes(b"fLaC\x00\x00\x00\x22fake-flac-data")
+
+    # Add a cue referencing a non-WAV asset without explicit duration.
+    tl_data = json.loads(timeline_path.read_text(encoding="utf-8"))
+    tl_data["cues"].append(
+        {
+            "t": 11.0,
+            "event": "ambient",
+            "confidence": 0.9,
+            "source": "vlm",
+            "gain_db": -6.0,
+            "status": "accepted",
+            "sfx": {
+                "asset_id": "ambient_whoosh",
+                "name": "Ambient Whoosh",
+                "path": str(mp3_path),
+                "license": "CC0-1.0",
+                "score": 0.9,
+                "match_type": "lexical",
+            },
+        }
+    )
+    timeline_path.write_text(json.dumps(tl_data, indent=2), encoding="utf-8")
+
+    export_dir = tmp_path / "exports"
+    outside_target = tmp_path / "outside_escape.edl"
+
+    srv = create_review_server(
+        timeline_path,
+        host="127.0.0.1",
+        port=0,
+        sfx_dir=extra_sfx,
+        export_dir=export_dir,
+        quiet=True,
+    )
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Catalog loaded .mp3 and .flac safely with duration 0.0 and serves audio bytes.
+        st_tl, _, tl_body = _http_request(f"{srv.url}/api/timeline")
+        assert st_tl == 200
+        tl_payload = json.loads(tl_body.decode("utf-8"))
+        by_id = {a["id"]: a for a in tl_payload["sfx_catalog"]}
+        assert by_id["ambient_whoosh"]["duration"] == 0.0
+        assert by_id["metal_hit"]["duration"] == 0.0
+
+        st_mp3, hdr_mp3, mp3_bytes = _http_request(f"{srv.url}/api/sfx/ambient_whoosh")
+        assert st_mp3 == 200
+        assert "audio/" in hdr_mp3["content-type"]
+        assert mp3_bytes.startswith(b"ID3")
+
+        # Allowed relative path inside export_dir works.
+        st_ok, _, ok_body = _http_request(
+            f"{srv.url}/api/export",
+            method="POST",
+            json_body={"format": "edl", "out_path": "nested/custom.edl", "write": True},
+        )
+        assert st_ok == 200
+        ok_res = json.loads(ok_body.decode("utf-8"))
+        assert Path(ok_res["written_path"]).resolve() == (export_dir / "nested" / "custom.edl").resolve()
+        assert Path(ok_res["written_path"]).is_file()
+
+        # Allowed absolute path strictly inside export_dir works.
+        inside_abs = export_dir / "inside_abs.edl"
+        st_abs_ok, _, _ = _http_request(
+            f"{srv.url}/api/export",
+            method="POST",
+            json_body={"format": "edl", "out_path": str(inside_abs), "write": True},
+        )
+        assert st_abs_ok == 200
+        assert inside_abs.is_file()
+
+        # Traversal & outside paths MUST be rejected with HTTP 400 (and never written).
+        for bad_path in (
+            "../outside_escape.edl",
+            "nested/../../outside_escape.edl",
+            str(outside_target),
+            "/etc/passwd",
+            ".",
+            "",
+            "   ",
+        ):
+            st_bad, _, _ = _http_request(
+                f"{srv.url}/api/export",
+                method="POST",
+                json_body={"format": "edl", "out_path": bad_path, "write": True},
+            )
+            assert st_bad == 400, f"expected 400 for {bad_path!r}, got {st_bad}"
+        assert not outside_target.exists()
+
+        # Even with write=False, traversal out_path is rejected.
+        st_bad_nowrite, _, _ = _http_request(
+            f"{srv.url}/api/export",
+            method="POST",
+            json_body={"format": "edl", "out_path": "../outside_escape.edl", "write": False},
+        )
+        assert st_bad_nowrite == 400
+
+        # Direct Python ReviewSession.export_timeline confinement also raises ValueError.
+        with pytest.raises(ValueError):
+            srv.session.export_timeline("edl", out_path=outside_target)
+        with pytest.raises(ValueError):
+            srv.session.export_timeline("edl", out_path="../escape.edl")
+
+        # Origin & Host validation on POST endpoints.
+        host_ip, port = srv.server_address[:2]
+
+        # Valid same-origin Origin matching Host -> 200.
+        st_same, _, _ = _http_request(
+            f"{srv.url}/api/cues/accept-auto",
+            method="POST",
+            json_body={},
+            headers={"Origin": f"http://{host_ip}:{port}"},
+        )
+        assert st_same == 200
+
+        # Valid localhost Host + matching Origin -> 200.
+        conn = http.client.HTTPConnection(host_ip, port, timeout=5.0)
+        conn.request(
+            "POST",
+            "/api/cues/accept-auto",
+            body=b"{}",
+            headers={
+                "Host": f"localhost:{port}",
+                "Origin": f"http://localhost:{port}",
+                "Content-Type": "application/json",
+            },
+        )
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 200
+        conn.close()
+
+        # Cross-origin / untrusted Origin / null Origin / Sec-Fetch-Site -> 403.
+        for bad_hdrs in (
+            {"Origin": "https://evil.example"},
+            {"Origin": "null"},
+            {"Origin": f"http://{host_ip}:{port + 1}"},
+            {"Origin": f"http://localhost:{port}"},  # mismatches 127.0.0.1 Host
+            {"Referer": "https://evil.example/csrf.html"},
+            {"Sec-Fetch-Site": "cross-site"},
+        ):
+            for endpoint in ("/api/export", "/api/cues/0", "/api/cues/accept-auto"):
+                st_csrf, _, _ = _http_request(
+                    f"{srv.url}{endpoint}",
+                    method="POST",
+                    json_body={},
+                    headers=bad_hdrs,
+                )
+                assert st_csrf == 403, f"expected 403 for {endpoint} {bad_hdrs}, got {st_csrf}"
+
+        # DNS rebinding / bad Host header -> 403.
+        for bad_host in ("evil.example", f"evil.example:{port}", f"{host_ip}:{port + 1}"):
+            conn = http.client.HTTPConnection(host_ip, port, timeout=5.0)
+            conn.request(
+                "POST",
+                "/api/export",
+                body=b'{"format":"edl"}',
+                headers={"Host": bad_host, "Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 403, f"expected 403 for Host {bad_host!r}, got {resp.status}"
+            conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
 # ---------------------------------------------------------------------------
 # 3. Typer CLI tests (`highlights` & `review`)
 # ---------------------------------------------------------------------------

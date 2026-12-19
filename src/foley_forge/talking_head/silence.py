@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from ..audio.onsets import read_wav_mono
+from ..ingest import DEFAULT_FFMPEG_TIMEOUT
 from ..models import Timeline, TimelineClip
 from ..timecode import edl_rate, edl_timecode
 
@@ -508,6 +509,7 @@ def run_jump_cut(
     video_codec: str = "libx264",
     crf: int = 18,
     audio_codec: str | None = None,
+    timeout: float = DEFAULT_FFMPEG_TIMEOUT,
 ) -> bool:
     """Execute the ffmpeg jump-cut command. Returns True on success."""
     ffmpeg = shutil.which("ffmpeg")
@@ -527,7 +529,14 @@ def run_jump_cut(
         return False
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
     return proc.returncode == 0 and out.exists() and out.stat().st_size > 0
 
 

@@ -62,7 +62,7 @@ def analyze(
 ):
     """Analyze VIDEO and write a scene narrative + SFX timeline into OUT."""
     from .enhance.transitions import VALID_TRANSITION_STYLES
-    from .ingest import FFmpegNotFound
+    from .ingest import FFmpegNotFound, FFmpegTimeout
     from .models import VALID_REVIEW_MODES
     from .pipeline import run
 
@@ -133,7 +133,7 @@ def analyze(
     console.print(f"[bold]foley-forge[/] · backend=[cyan]{cfg.backend}[/] · {video.name}")
     try:
         summary = run(str(video), cfg, out)
-    except FFmpegNotFound as e:
+    except (FFmpegNotFound, FFmpegTimeout) as e:
         console.print(f"[red]ffmpeg error:[/] {e}")
         raise typer.Exit(code=2) from e
     except ValueError as e:
@@ -832,7 +832,7 @@ def highlights(
     ),
 ):
     """Score and extract ranked Highlight / Shorts clips (with optional 9:16 crop & EDL)."""
-    from .ingest import FFmpegNotFound, extract_audio, probe
+    from .ingest import FFmpegNotFound, FFmpegTimeout, extract_audio, probe
     from .repurpose.highlights import (
         SceneCut,
         build_highlight_plan,
@@ -925,7 +925,7 @@ def highlights(
                         max_dur=max_dur,
                         max_clips=max_clips,
                     )
-            except FFmpegNotFound as e:
+            except (FFmpegNotFound, FFmpegTimeout) as e:
                 console.print(f"[red]ffmpeg error:[/] {e}")
                 raise typer.Exit(code=2) from e
     else:

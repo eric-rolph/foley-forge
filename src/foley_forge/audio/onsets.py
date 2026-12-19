@@ -24,16 +24,30 @@ def read_wav_mono(path: str) -> tuple[np.ndarray, int]:
         raw = w.readframes(n)
 
     if sw == 1:
-        y = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        y = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - np.float32(128.0)) / np.float32(128.0)
     elif sw == 2:
-        y = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        y = np.frombuffer(raw, dtype=np.dtype("<i2")).astype(np.float32) / np.float32(32768.0)
+    elif sw == 3:
+        usable = (len(raw) // 3) * 3
+        if usable == 0:
+            y = np.zeros(0, dtype=np.float32)
+        else:
+            b = np.frombuffer(raw[:usable], dtype=np.uint8).reshape(-1, 3)
+            samples = (
+                b[:, 0].astype(np.int32)
+                | (b[:, 1].astype(np.int32) << 8)
+                | (b[:, 2].astype(np.int32) << 16)
+            )
+            samples = (samples ^ 0x800000) - 0x800000
+            y = samples.astype(np.float32) / np.float32(8388608.0)
     elif sw == 4:
-        y = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
-    else:  # pragma: no cover - unusual sample widths
-        y = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        y = np.frombuffer(raw, dtype=np.dtype("<i4")).astype(np.float32) / np.float32(2147483648.0)
+    else:
+        raise ValueError(f"Unsupported WAV sample width: {sw} bytes")
 
-    if ch > 1:
-        y = y.reshape(-1, ch).mean(axis=1)
+    if ch > 1 and len(y) > 0:
+        usable_samples = (len(y) // ch) * ch
+        y = y[:usable_samples].reshape(-1, ch).mean(axis=1).astype(np.float32)
     return y, sr
 
 
