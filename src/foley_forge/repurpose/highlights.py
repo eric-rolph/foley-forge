@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from ..audio.onsets import detect_onsets, read_wav_mono
+from ..ingest import DEFAULT_FFMPEG_TIMEOUT
 from ..models import SceneObservation
 from ..talking_head.captions import CaptionSegment, TranscriptResult, load_transcript
 from ..timecode import edl_rate, edl_timecode
@@ -744,6 +745,7 @@ def run_highlight_extract(
     crf: int = 18,
     audio_codec: str | None = None,
     has_video: bool | None = None,
+    timeout: float = DEFAULT_FFMPEG_TIMEOUT,
 ) -> bool:
     """Execute ffmpeg highlight extraction. Returns True on success."""
     ffmpeg = shutil.which("ffmpeg")
@@ -764,7 +766,14 @@ def run_highlight_extract(
         audio_codec=audio_codec,
         has_video=has_video,
     )
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
     return proc.returncode == 0 and out.exists() and out.stat().st_size > 0
 
 

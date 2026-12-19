@@ -60,6 +60,17 @@ _ACTION_TO_STATUS = {
     "reset": "pending",
 }
 
+_AUDIO_MIME_FALLBACKS = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".aif": "audio/aiff",
+    ".aiff": "audio/aiff",
+}
+
+_LOCALHOST_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
 _DEFAULT_SFX_DURATION = 0.5
 
 
@@ -103,6 +114,12 @@ def _load_sfx_catalog(
             while asset_id in seen_ids:
                 asset_id = f"{base_id}_{suffix_n}"
                 suffix_n += 1
+            try:
+                raw_dur = float(sfx.get("duration") or 0.0)
+            except (TypeError, ValueError):
+                raw_dur = 0.0
+            if not math.isfinite(raw_dur) or raw_dur <= 0.0:
+                raw_dur = _wav_duration(p) if p.suffix.lower() == ".wav" else 0.0
             lib.assets.append(
                 SFXAsset(
                     id=asset_id,
@@ -111,7 +128,7 @@ def _load_sfx_catalog(
                     tags=[t for t in p.stem.replace("-", "_").lower().split("_") if t],
                     license=str(sfx.get("license") or "CC0-1.0"),
                     category="project",
-                    duration=float(sfx.get("duration") or 0.0) or _wav_duration(p),
+                    duration=raw_dur,
                 )
             )
             seen_ids.add(asset_id)
@@ -137,7 +154,7 @@ class ReviewSession:
         self.export_dir = (
             Path(export_dir).resolve()
             if export_dir
-            else (self.timeline_path.parent if self.timeline_path else Path.cwd())
+            else (self.timeline_path.parent if self.timeline_path else Path.cwd()).resolve()
         )
 
         if auto_threshold is not None:
@@ -179,6 +196,8 @@ class ReviewSession:
                 self.auto_threshold = val
             explicit_threshold = False
         self.review_mode = str(timeline_data.get("review_mode") or "auto")
+        raw_has_audio = timeline_data.get("has_audio")
+        self.has_audio: bool | None = raw_has_audio if isinstance(raw_has_audio, bool) else None
 
         self.video_path = str(timeline_data.get("video_path") or "")
         self.project_name = str(
@@ -376,7 +395,7 @@ class ReviewSession:
     def resolve_sfx_path(self, name: str) -> Path | None:
         """Resolve an SFX id/filename strictly against the loaded catalog."""
         clean = urllib.parse.unquote(name).strip()
-        if not clean or "/" in clean or "\\" in clean or ".." in clean:
+        if not clean or "/" in clean or "\\" in clean or ".." in clean or "\x00" in clean:
             return None
         with self._lock:
             asset = self._asset_by_key.get(clean) or self._asset_by_key.get(clean.lower())
@@ -505,6 +524,8 @@ class ReviewSession:
                         start=0.0,
                         duration=self.duration,
                         kind="video",
+                        channels=0 if self.has_audio is False else 1,
+                        has_audio=self.has_audio,
                     )
                 )
             accepted_count = 0
@@ -544,6 +565,38 @@ class ReviewSession:
                 accepted_count += 1
             return tl, accepted_count
 
+    def _resolve_export_path(
+        self,
+        out_path: str | Path | None,
+        default_name: str,
+    ) -> Path:
+        export_root = self.export_dir.resolve()
+        if out_path is None:
+            return export_root / default_name
+        if isinstance(out_path, bool) or not isinstance(out_path, str | Path):
+            raise ValueError("out_path must be a relative or export_dir-contained path.")
+        raw_str = str(out_path)
+        if not raw_str.strip() or "\x00" in raw_str:
+            raise ValueError("out_path must be a non-empty file path without NUL bytes.")
+        candidate = Path(raw_str)
+        if ".." in candidate.parts:
+            raise ValueError(f"out_path must not contain '..' traversal: {out_path!r}")
+        if candidate.is_absolute():
+            resolved = candidate.resolve()
+        elif candidate.drive or candidate.root or candidate.anchor:
+            raise ValueError(
+                f"out_path must be a relative path inside export_dir, got {out_path!r}"
+            )
+        else:
+            resolved = (export_root / candidate).resolve()
+        if not resolved.is_relative_to(export_root):
+            raise ValueError(
+                f"out_path must stay within export_dir ({export_root}): {out_path!r}"
+            )
+        if resolved == export_root or resolved.is_dir():
+            raise ValueError(f"out_path must resolve to a file inside export_dir: {out_path!r}")
+        return resolved
+
     def export_timeline(
         self,
         fmt: str = "fcpxml",
@@ -560,6 +613,13 @@ class ReviewSession:
                 f"Choose from {', '.join(VALID_REVIEW_EXPORT_FORMATS)}."
             )
 
+        default_name = f"reviewed_{FORMAT_FILENAMES[norm]}"
+        validated_dest = (
+            self._resolve_export_path(out_path, default_name)
+            if out_path is not None
+            else None
+        )
+
         timeline, cue_count = self.build_accepted_timeline(
             include_source_video=include_source_video
         )
@@ -573,10 +633,9 @@ class ReviewSession:
         else:
             content = export_edl(timeline)
 
-        default_name = f"reviewed_{FORMAT_FILENAMES[norm]}"
         written_path: str | None = None
-        if write or out_path is not None:
-            dest = Path(out_path) if out_path is not None else (self.export_dir / default_name)
+        if write or validated_dest is not None:
+            dest = validated_dest if validated_dest is not None else (self.export_dir.resolve() / default_name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(content, encoding="utf-8")
             written_path = str(dest)
@@ -705,9 +764,11 @@ class _ReviewRequestHandler(BaseHTTPRequestHandler):
         data = path.read_bytes()
         total = len(data)
         mime, _ = mimetypes.guess_type(str(path))
-        if path.suffix.lower() == ".wav":
+        ext = path.suffix.lower()
+        if ext == ".wav":
             mime = "audio/wav"
-        mime = mime or "application/octet-stream"
+        elif not mime:
+            mime = _AUDIO_MIME_FALLBACKS.get(ext, "application/octet-stream")
 
         range_hdr = self.headers.get("Range")
         if range_hdr and range_hdr.startswith("bytes="):
@@ -774,7 +835,109 @@ class _ReviewRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json({"error": f"Not found: {path}"}, status=HTTPStatus.NOT_FOUND)
 
+    def _validate_post_origin_and_host(self) -> bool:
+        """Enforce localhost Host and same-origin Origin/Referer checks on POST requests."""
+        server_host, server_port = self.server.server_address[:2]
+        allowed_hosts = set(_LOCALHOST_HOSTS)
+        if server_host and server_host not in ("0.0.0.0", "::", "*"):
+            allowed_hosts.add(server_host.lower().strip("[]"))
+
+        host_headers = self.headers.get_all("Host") or []
+        if len(host_headers) != 1:
+            self._send_json({"error": "Invalid or missing Host header"}, status=HTTPStatus.FORBIDDEN)
+            return False
+        raw_host = host_headers[0].strip()
+        if (
+            not raw_host
+            or any(c.isspace() for c in raw_host)
+            or any(ch in raw_host for ch in (",", "@", "/", "\\", "?", "#"))
+        ):
+            self._send_json({"error": "Forbidden Host header"}, status=HTTPStatus.FORBIDDEN)
+            return False
+        try:
+            parsed_host = urllib.parse.urlsplit(f"//{raw_host}")
+            host_port = parsed_host.port
+        except ValueError:
+            self._send_json({"error": "Forbidden Host header"}, status=HTTPStatus.FORBIDDEN)
+            return False
+        if parsed_host.username is not None or parsed_host.password is not None:
+            self._send_json({"error": "Forbidden Host header"}, status=HTTPStatus.FORBIDDEN)
+            return False
+        host_name = (parsed_host.hostname or "").lower()
+        if host_name not in allowed_hosts:
+            self._send_json({"error": "Forbidden Host"}, status=HTTPStatus.FORBIDDEN)
+            return False
+        if host_port is not None and host_port != server_port:
+            self._send_json({"error": "Forbidden Host port"}, status=HTTPStatus.FORBIDDEN)
+            return False
+
+        sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch and sec_fetch not in ("same-origin", "none"):
+            self._send_json({"error": "Cross-site POST forbidden"}, status=HTTPStatus.FORBIDDEN)
+            return False
+
+        origin_headers = self.headers.get_all("Origin") or []
+        if len(origin_headers) > 1:
+            self._send_json({"error": "Multiple Origin headers forbidden"}, status=HTTPStatus.FORBIDDEN)
+            return False
+        if len(origin_headers) == 1:
+            raw_origin = origin_headers[0].strip()
+            if (
+                not raw_origin
+                or raw_origin.lower() == "null"
+                or any(c.isspace() for c in raw_origin)
+            ):
+                self._send_json({"error": "Forbidden Origin"}, status=HTTPStatus.FORBIDDEN)
+                return False
+            try:
+                parsed_origin = urllib.parse.urlsplit(raw_origin)
+                origin_port = parsed_origin.port if parsed_origin.port is not None else 80
+            except ValueError:
+                self._send_json({"error": "Forbidden Origin"}, status=HTTPStatus.FORBIDDEN)
+                return False
+            origin_host = (parsed_origin.hostname or "").lower()
+            if (
+                parsed_origin.scheme.lower() != "http"
+                or parsed_origin.username is not None
+                or parsed_origin.password is not None
+                or parsed_origin.path not in ("", "/")
+                or parsed_origin.query
+                or parsed_origin.fragment
+                or origin_host not in allowed_hosts
+                or origin_host != host_name
+                or origin_port != server_port
+            ):
+                self._send_json({"error": "Cross-origin POST forbidden"}, status=HTTPStatus.FORBIDDEN)
+                return False
+        else:
+            ref_headers = self.headers.get_all("Referer") or []
+            if len(ref_headers) > 1:
+                self._send_json({"error": "Multiple Referer headers forbidden"}, status=HTTPStatus.FORBIDDEN)
+                return False
+            if len(ref_headers) == 1:
+                raw_ref = ref_headers[0].strip()
+                try:
+                    parsed_ref = urllib.parse.urlsplit(raw_ref)
+                    ref_port = parsed_ref.port if parsed_ref.port is not None else 80
+                except ValueError:
+                    self._send_json({"error": "Forbidden Referer"}, status=HTTPStatus.FORBIDDEN)
+                    return False
+                ref_host = (parsed_ref.hostname or "").lower()
+                if (
+                    parsed_ref.scheme.lower() != "http"
+                    or ref_host not in allowed_hosts
+                    or ref_host != host_name
+                    or ref_port != server_port
+                ):
+                    self._send_json({"error": "Cross-origin Referer forbidden"}, status=HTTPStatus.FORBIDDEN)
+                    return False
+
+        return True
+
     def do_POST(self) -> None:  # noqa: N802
+        if not self._validate_post_origin_and_host():
+            return
+
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -807,6 +970,8 @@ class _ReviewRequestHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 fmt = str(body.get("format") or "fcpxml")
                 out_path = body.get("out_path")
+                if out_path is not None and not isinstance(out_path, str):
+                    raise ValueError("out_path must be a string or null.")
                 write = bool(body.get("write", True))
                 include_source_video = bool(body.get("include_source_video", True))
                 result = self.server.session.export_timeline(

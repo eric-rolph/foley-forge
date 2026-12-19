@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..ingest import FFmpegNotFound
+from ..ingest import DEFAULT_FFMPEG_TIMEOUT, FFmpegNotFound
 
 if TYPE_CHECKING:
     from ..models import Timeline
@@ -412,22 +412,34 @@ def run_loudnorm(
     target_i: float = TARGET_I,
     target_tp: float = TARGET_TP,
     target_lra: float = TARGET_LRA,
+    *,
+    timeout: float = DEFAULT_FFMPEG_TIMEOUT,
 ) -> bool:
     """Execute the two-pass normalization. Returns True on success."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return False
-    p1 = subprocess.run(
-        build_loudnorm_measure_cmd(input_path, ffmpeg, target_i, target_tp, target_lra),
-        capture_output=True, text=True)
+    try:
+        p1 = subprocess.run(
+            build_loudnorm_measure_cmd(input_path, ffmpeg, target_i, target_tp, target_lra),
+            capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False
     measured = _parse_loudnorm_json(p1.stderr)
     if not measured:
         return False
-    p2 = subprocess.run(
-        build_loudnorm_apply_cmd(
-            input_path, output_path, measured, ffmpeg, target_i, target_tp, target_lra
-        ),
-        capture_output=True, text=True)
+    try:
+        p2 = subprocess.run(
+            build_loudnorm_apply_cmd(
+                input_path, output_path, measured, ffmpeg, target_i, target_tp, target_lra
+            ),
+            capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            Path(output_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
     return p2.returncode == 0
 
 
@@ -440,6 +452,8 @@ def run_duck(
     attack: float = DEFAULT_DUCK_ATTACK,
     release: float = DEFAULT_DUCK_RELEASE,
     mix_voice: bool = False,
+    *,
+    timeout: float = DEFAULT_FFMPEG_TIMEOUT,
 ) -> bool:
     """Execute sidechain auto-ducking. Returns True on success."""
     ffmpeg = shutil.which("ffmpeg")
@@ -450,7 +464,14 @@ def run_duck(
         threshold=threshold, ratio=ratio, attack=attack, release=release,
         ffmpeg=ffmpeg, mix_voice=mix_voice,
     )
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            Path(output_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
     return proc.returncode == 0
 
 
@@ -458,6 +479,8 @@ def render_sfx_stem(
     timeline: Timeline,
     output_path: str,
     sample_rate: int = 44100,
+    *,
+    timeout: float = DEFAULT_FFMPEG_TIMEOUT,
 ) -> str | None:
     """Render all timeline SFX clips into one WAV stem. Returns path or None."""
     ffmpeg = shutil.which("ffmpeg")
@@ -468,7 +491,14 @@ def render_sfx_stem(
     cmd = build_sfx_stem_cmd(timeline, str(out), ffmpeg=ffmpeg, sample_rate=sample_rate)
     if not cmd:
         return None
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
     if proc.returncode != 0 or not out.exists() or out.stat().st_size == 0:
         return None
     return str(out)
@@ -489,6 +519,7 @@ def run_enhance(
     duck_release: float = DEFAULT_DUCK_RELEASE,
     mix_voice: bool = False,
     dry_run: bool = False,
+    timeout: float = DEFAULT_FFMPEG_TIMEOUT,
 ) -> EnhanceResult:
     """Run (or dry-run) the full audio enhancement chain (ducking + two-pass loudnorm)."""
     if dry_run:
@@ -558,7 +589,19 @@ def run_enhance(
         if voice_path is not None:
             duck_step = plan.steps[0]
             executed_steps.append(duck_step)
-            proc = subprocess.run(duck_step.command, capture_output=True, text=True)
+            try:
+                proc = subprocess.run(
+                    duck_step.command, capture_output=True, text=True, timeout=timeout
+                )
+            except subprocess.TimeoutExpired:
+                plan.steps = executed_steps
+                return EnhanceResult(
+                    plan=plan,
+                    executed=True,
+                    success=False,
+                    output_path=str(out_p),
+                    error=f"ffmpeg sidechaincompress timed out after {timeout}s",
+                )
             if proc.returncode != 0:
                 plan.steps = executed_steps
                 return EnhanceResult(
@@ -580,7 +623,19 @@ def run_enhance(
                 filtergraph=_extract_filtergraph(measure_cmd),
                 description=f"Pass 1: measure loudness (target {target_i} LUFS, {target_tp} dBTP)",
             ))
-            p1 = subprocess.run(measure_cmd, capture_output=True, text=True)
+            try:
+                p1 = subprocess.run(
+                    measure_cmd, capture_output=True, text=True, timeout=timeout
+                )
+            except subprocess.TimeoutExpired:
+                plan.steps = executed_steps
+                return EnhanceResult(
+                    plan=plan,
+                    executed=True,
+                    success=False,
+                    output_path=str(out_p),
+                    error=f"ffmpeg loudnorm pass-1 timed out after {timeout}s",
+                )
             measured = _parse_loudnorm_json(p1.stderr)
             if not measured:
                 plan.steps = executed_steps
@@ -601,7 +656,24 @@ def run_enhance(
                 filtergraph=_extract_filtergraph(apply_cmd),
                 description=f"Pass 2: apply linear loudnorm -> {out_p}",
             ))
-            p2 = subprocess.run(apply_cmd, capture_output=True, text=True)
+            try:
+                p2 = subprocess.run(
+                    apply_cmd, capture_output=True, text=True, timeout=timeout
+                )
+            except subprocess.TimeoutExpired:
+                try:
+                    out_p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                plan.steps = executed_steps
+                return EnhanceResult(
+                    plan=plan,
+                    executed=True,
+                    success=False,
+                    output_path=str(out_p),
+                    measured=measured,
+                    error=f"ffmpeg loudnorm pass-2 timed out after {timeout}s",
+                )
             if p2.returncode != 0:
                 plan.steps = executed_steps
                 return EnhanceResult(

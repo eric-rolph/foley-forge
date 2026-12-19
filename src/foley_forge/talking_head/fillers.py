@@ -16,6 +16,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..ingest import DEFAULT_FFMPEG_TIMEOUT
 from .captions import TranscriptResult, WordTiming
 from .silence import (
     TimeSpan,
@@ -410,6 +411,7 @@ def run_remove_fillers(
     video_codec: str = "libx264",
     crf: int = 18,
     audio_codec: str | None = None,
+    timeout: float = DEFAULT_FFMPEG_TIMEOUT,
 ) -> bool:
     """Execute the ffmpeg filler-removal command. Returns True on success."""
     ffmpeg = shutil.which("ffmpeg")
@@ -430,5 +432,12 @@ def run_remove_fillers(
         return False
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
     return proc.returncode == 0 and out.exists() and out.stat().st_size > 0

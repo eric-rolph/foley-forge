@@ -8,11 +8,23 @@ how to interpret those frames.
 
 from __future__ import annotations
 
+import math
 import xml.etree.ElementTree as ET
+from typing import Any
 
 from ..models import Timeline
 from ..timecode import seconds_to_frames, xmeml_rate
 from .base import Exporter, allocate_lanes, serialize, xmeml_pathurl
+
+
+def _safe_gain_db(value: Any) -> float:
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return val if math.isfinite(val) else 0.0
 
 
 def _rate(parent: ET.Element, timebase: int, ntsc: bool, with_ntsc: bool = True) -> None:
@@ -116,6 +128,24 @@ class FCP7XMLExporter(Exporter):
         st = ET.SubElement(item, "sourcetrack")
         ET.SubElement(st, "mediatype").text = "audio"
         ET.SubElement(st, "trackindex").text = "1"
+
+        gain_db = _safe_gain_db(clip.gain_db)
+        if abs(gain_db) > 1e-6:
+            level = 10.0 ** (gain_db / 20.0)
+            max_level = max(3.98107, level)
+            flt = ET.SubElement(item, "filter")
+            eff = ET.SubElement(flt, "effect")
+            ET.SubElement(eff, "name").text = "Audio Levels"
+            ET.SubElement(eff, "effectid").text = "audiolevels"
+            ET.SubElement(eff, "effectcategory").text = "audiolevels"
+            ET.SubElement(eff, "effecttype").text = "audiolevels"
+            ET.SubElement(eff, "mediatype").text = "audio"
+            param = ET.SubElement(eff, "parameter")
+            ET.SubElement(param, "parameterid").text = "level"
+            ET.SubElement(param, "name").text = "Level"
+            ET.SubElement(param, "valuemin").text = "0"
+            ET.SubElement(param, "valuemax").text = f"{max_level:.5f}"
+            ET.SubElement(param, "value").text = f"{level:.6f}"
 
     def _video_clipitem(self, track, clip, fps, timebase, ntsc, counter, file_id_for,
                         path_frames, width=1920, height=1080):

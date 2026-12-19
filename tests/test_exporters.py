@@ -12,6 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from foley_forge.cli import app
+from foley_forge.config import Config
 from foley_forge.exporters import (
     export_edl,
     export_fcp7xml,
@@ -21,8 +22,10 @@ from foley_forge.exporters import (
     write_exports,
 )
 from foley_forge.exporters.otio import _export_native_otio
-from foley_forge.models import Timeline, TimelineClip
-from foley_forge.review.server import create_review_server
+from foley_forge.ingest import VideoInfo
+from foley_forge.models import Cue, SFXMatch, Timeline, TimelineClip
+from foley_forge.pipeline import build_timeline
+from foley_forge.review.server import ReviewSession, create_review_server
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None
 requires_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg not on PATH")
@@ -95,6 +98,124 @@ def test_edl_structure(simple_timeline):
     channels = [ln.split()[2] for ln in events]
     assert channels[0] == "A"          # first event on audio channel 1
     assert set(channels) == {"A", "A2"}
+
+
+def test_exporters_gain_db_and_silent_video_has_audio(tmp_path: Path):
+    wav = tmp_path / "hit.wav"
+    wav.write_bytes(b"RIFF0000WAVEfmt ")
+    tl = Timeline(fps=30.0, name="gain-and-silent")
+    tl.add(
+        TimelineClip(
+            name="silent.mp4",
+            media_path=str(tmp_path / "silent.mp4"),
+            start=0.0,
+            duration=5.0,
+            kind="video",
+            channels=0,
+            has_audio=False,
+        )
+    )
+    tl.add(
+        TimelineClip(
+            name="hit_attenuated",
+            media_path=str(wav),
+            start=1.0,
+            duration=0.5,
+            gain_db=-6.0,
+        )
+    )
+    tl.add(
+        TimelineClip(
+            name="hit_unity",
+            media_path=str(wav),
+            start=2.0,
+            duration=0.5,
+            gain_db=0.0,
+        )
+    )
+
+    # FCPXML: silent video asset has hasAudio='0' and no audioSources; attenuated audio clip has adjust-volume.
+    fcpxml = export_fcpxml(tl)
+    fcp_root = _parse(fcpxml)
+    vid_asset = fcp_root.find("./resources/asset[@name='silent.mp4']")
+    assert vid_asset is not None
+    assert vid_asset.get("hasVideo") == "1"
+    assert vid_asset.get("hasAudio") == "0"
+    assert "audioSources" not in vid_asset.attrib
+
+    sfx_asset = fcp_root.find("./resources/asset[@name='hit_attenuated']")
+    assert sfx_asset is not None
+    assert sfx_asset.get("hasAudio") == "1"
+    assert sfx_asset.get("audioSources") == "1"
+
+    att_clip = next(c for c in fcp_root.iter("asset-clip") if c.get("name") == "hit_attenuated")
+    adj = att_clip.find("adjust-volume")
+    assert adj is not None
+    assert adj.get("amount") == "-6dB"
+
+    unity_clip = next(c for c in fcp_root.iter("asset-clip") if c.get("name") == "hit_unity")
+    assert unity_clip.find("adjust-volume") is None
+
+    # FCP7 XML: attenuated audio clip emits audiolevels filter with linear amplitude; unity does not.
+    xmeml = export_fcp7xml(tl)
+    x_root = _parse(xmeml)
+    audio_items = x_root.findall("./sequence/media/audio/track/clipitem")
+    x_att = next(c for c in audio_items if c.findtext("name") == "hit_attenuated")
+    assert x_att.findtext("filter/effect/effectid") == "audiolevels"
+    level_val = float(x_att.findtext("filter/effect/parameter/value"))
+    assert level_val == pytest.approx(10.0 ** (-6.0 / 20.0), abs=1e-4)
+    x_unity = next(c for c in audio_items if c.findtext("name") == "hit_unity")
+    assert x_unity.find("filter") is None
+
+    # EDL: attenuated audio clip emits * GAIN comment; unity does not.
+    edl = export_edl(tl)
+    assert "* GAIN: -6.00 dB" in edl
+    assert edl.count("* GAIN:") == 1
+
+    # pipeline.build_timeline & ReviewSession propagate VideoInfo.has_audio=False -> FCPXML hasAudio='0'.
+    info_silent = VideoInfo(
+        path=str(tmp_path / "silent.mp4"),
+        fps=30.0,
+        duration=4.0,
+        width=1280,
+        height=720,
+        has_audio=False,
+    )
+    cue = Cue(
+        t=0.5,
+        event="impact",
+        confidence=0.9,
+        source="vlm",
+        sfx=SFXMatch(asset_id="hit", name="Hit", path=str(wav), duration=0.4, score=0.9),
+        gain_db=-3.5,
+    )
+    built_tl = build_timeline(info_silent, [cue], Config())
+    built_root = _parse(export_fcpxml(built_tl))
+    assert built_root.find("./resources/asset[@name='silent.mp4']").get("hasAudio") == "0"
+    assert built_root.find(".//asset-clip[@name='Hit']/adjust-volume").get("amount") == "-3.5dB"
+
+    sess = ReviewSession(
+        {
+            "video_path": str(tmp_path / "silent.mp4"),
+            "has_audio": False,
+            "fps": 30.0,
+            "duration": 4.0,
+            "cues": [
+                {
+                    "t": 0.5,
+                    "event": "impact",
+                    "confidence": 0.9,
+                    "gain_db": -4.0,
+                    "status": "accepted",
+                    "sfx": {"asset_id": "hit", "name": "Hit", "path": str(wav), "duration": 0.4, "score": 0.9},
+                }
+            ],
+        }
+    )
+    sess_res = sess.export_timeline("fcpxml", write=False)
+    sess_root = _parse(sess_res["content"])
+    assert sess_root.find("./resources/asset[@name='silent.mp4']").get("hasAudio") == "0"
+    assert sess_root.find(".//asset-clip[@name='Hit']/adjust-volume").get("amount") == "-4dB"
 
 
 # ---------------------------------------------------------------------------

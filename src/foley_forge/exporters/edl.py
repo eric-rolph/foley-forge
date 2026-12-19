@@ -12,11 +12,23 @@ track. If more than four overlap at once, the excess share A4 and a NOTE is emit
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
+from typing import Any
 
 from ..models import Timeline
 from ..timecode import edl_rate, edl_timecode
 from .base import Exporter, allocate_lanes
+
+
+def _safe_gain_db(value: Any) -> float:
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return val if math.isfinite(val) else 0.0
 
 MAX_EVENTS = 999
 EDL_CHANNELS = ["A", "A2", "A3", "A4"]
@@ -60,6 +72,9 @@ class EDLExporter(Exporter):
                 f"{src_in} {src_out} {rec_in} {rec_out}"
             )
             lines.append(f"* FROM CLIP NAME: {Path(clip.media_path).name}")
+            gain_db = _safe_gain_db(clip.gain_db)
+            if abs(gain_db) > 1e-6:
+                lines.append(f"* GAIN: {gain_db:+.2f} dB")
 
         if self.overflow:
             lines.append(

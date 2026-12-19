@@ -180,6 +180,8 @@ def build_timeline(
             start=0.0,
             duration=info.duration or 0.0,
             kind="video",
+            channels=1 if info.has_audio else 0,
+            has_audio=info.has_audio,
         ))
     auto_only = config.review_mode == "review"
     for cue in cues:
@@ -331,6 +333,7 @@ def analyze(
         timeline=timeline,
         auto_threshold=config.auto_threshold,
         review_mode=config.review_mode,
+        has_audio=info.has_audio,
     )
     return result
 

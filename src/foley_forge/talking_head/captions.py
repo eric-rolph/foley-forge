@@ -20,6 +20,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..ingest import DEFAULT_FFMPEG_TIMEOUT
 from .silence import detect_speech_spans, get_wav_duration
 
 VALID_CAPTION_FORMATS = ("srt", "vtt")
@@ -591,12 +592,42 @@ def transcribe(
 # FFmpeg subtitle burn-in command builder & runner
 # --------------------------------------------------------------------------- #
 
+_FORCE_STYLE_UNSAFE_CHARS = frozenset({";", "\n", "\r", "[", "]", "'", "\\", ":", "\x00"})
+_FORCE_STYLE_CLAUSE_RE = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*=\s*[^=;\[\]\n\r'\\:\x00]+$")
+
+
 def escape_ffmpeg_subtitles_path(path: str | Path) -> str:
     """Escape a subtitle path for ffmpeg's ``subtitles`` video filter (POSIX & Windows)."""
-    posix = str(path).replace("\\", "/")
+    raw = str(path)
+    if any(ch in raw for ch in ("\n", "\r", "\x00")):
+        raise ValueError("Subtitle path must not contain CR, LF, or NUL characters.")
+    posix = raw.replace("\\", "/")
     posix = posix.replace(":", r"\:")
     posix = posix.replace("'", r"\'")
+    posix = posix.replace("[", r"\[")
+    posix = posix.replace("]", r"\]")
+    posix = posix.replace(",", r"\,")
+    posix = posix.replace(";", r"\;")
     return posix
+
+
+def _validate_force_style(force_style: str) -> str:
+    """Validate an ASS ``force_style`` string against ffmpeg filtergraph injection."""
+    if any(ch in _FORCE_STYLE_UNSAFE_CHARS for ch in force_style):
+        raise ValueError(
+            "force_style contains unsafe characters (allowed: ASS Key=Value pairs separated by ',')."
+        )
+    clauses = force_style.split(",")
+    for clause in clauses:
+        if not _FORCE_STYLE_CLAUSE_RE.fullmatch(clause):
+            raise ValueError(
+                f"Invalid force_style clause {clause!r}; expected ASS Key=Value pairs."
+            )
+        if not clause.split("=", 1)[1].strip():
+            raise ValueError(
+                f"Invalid force_style clause {clause!r}; style value must not be empty."
+            )
+    return force_style
 
 
 def build_burn_in_cmd(
@@ -614,7 +645,7 @@ def build_burn_in_cmd(
     escaped = escape_ffmpeg_subtitles_path(subtitle_path)
     vf = f"subtitles='{escaped}'"
     if force_style:
-        safe_style = force_style.replace("'", r"\'")
+        safe_style = _validate_force_style(force_style)
         vf = f"{vf}:force_style='{safe_style}'"
     return [
         ffmpeg, "-y",
@@ -636,6 +667,7 @@ def run_burn_in(
     video_codec: str = "libx264",
     crf: int = 18,
     audio_codec: str = "copy",
+    timeout: float = DEFAULT_FFMPEG_TIMEOUT,
 ) -> bool:
     """Execute ffmpeg subtitle burn-in. Returns True on success."""
     ffmpeg = shutil.which("ffmpeg")
@@ -653,5 +685,12 @@ def run_burn_in(
         crf=crf,
         audio_codec=audio_codec,
     )
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
     return proc.returncode == 0 and out.exists() and out.stat().st_size > 0

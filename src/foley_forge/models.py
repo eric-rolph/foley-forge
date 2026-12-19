@@ -173,6 +173,7 @@ class TimelineClip:
     lane: int = -1                 # FCPXML lane (negative = below primary)
     role: str = "effects"          # FCPXML audioRole
     channels: int = 1
+    has_audio: bool | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -223,9 +224,10 @@ class AnalysisResult:
     timeline: Timeline | None = None
     auto_threshold: float = DEFAULT_AUTO_THRESHOLD
     review_mode: str = "auto"
+    has_audio: bool | None = None
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "video_path": self.video_path,
             "fps": self.fps,
             "duration": self.duration,
@@ -239,6 +241,9 @@ class AnalysisResult:
             "beats": self.beats,
             "cues": [c.to_dict() for c in self.cues],
         }
+        if self.has_audio is not None:
+            d["has_audio"] = self.has_audio
+        return d
 
 
 def media_uri_stem(path: str | Path) -> str:

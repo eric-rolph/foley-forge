@@ -386,8 +386,12 @@ def _load_embeddings_npz(path: Path) -> tuple[dict[str, list[float]], str, int]:
 
 
 def _wav_duration(path: str | Path) -> float:
+    p = Path(path)
+    if p.suffix.lower() != ".wav":
+        return 0.0
     try:
-        with wave.open(str(path), "rb") as w:
-            return w.getnframes() / float(w.getframerate() or 1)
-    except (wave.Error, OSError, EOFError):
+        with wave.open(str(p), "rb") as w:
+            sr = w.getframerate()
+            return (w.getnframes() / float(sr)) if sr > 0 else 0.0
+    except (wave.Error, OSError, EOFError, ValueError):
         return 0.0

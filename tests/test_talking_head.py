@@ -269,6 +269,59 @@ def test_burn_in_command_builder_and_path_escaping():
     vf_styled = styled[styled.index("-vf") + 1]
     assert "force_style='FontSize=24,PrimaryColour=&HFFFFFF&'" in vf_styled
 
+    # Escapes FFmpeg filtergraph delimiters [ ] , ; in subtitle path.
+    esc_special = escape_ffmpeg_subtitles_path(r"C:\clips\[1],a;b\sub.srt")
+    assert esc_special == r"C\:/clips/\[1\]\,a\;b/sub.srt"
+    with pytest.raises(ValueError):
+        escape_ffmpeg_subtitles_path("bad\npath.srt")
+
+    # Allows valid ASS style pairs with spaces / single-char values.
+    styled_space = build_burn_in_cmd(
+        "in.mp4", "out.srt", "burned.mp4", force_style="FontName=Segoe UI,Bold=1"
+    )
+    assert "force_style='FontName=Segoe UI,Bold=1'" in styled_space[styled_space.index("-vf") + 1]
+
+    # Rejects filtergraph injection characters/syntax in force_style.
+    for bad_style in (
+        "FontSize=24;drawtext=text=pwn",
+        "FontSize=24\ndrawtext=text=pwn",
+        "FontSize=24\rdrawtext=text=pwn",
+        "FontSize=24[out]",
+        "FontSize=24',drawtext=text=pwn",
+        "FontSize=24\\',drawtext=text=pwn",
+        "FontSize=24,drawtext=text=pwn",
+        "FontSize=24,null",
+        "FontSize=24,FontName=a:b",
+        "FontSize=24,",
+        "FontSize=",
+    ):
+        with pytest.raises(ValueError):
+            build_burn_in_cmd("in.mp4", "out.srt", "burned.mp4", force_style=bad_style)
+
+
+def test_ffmpeg_timeout_handling_talking_head(tmp_path, monkeypatch):
+    import subprocess
+    from unittest.mock import patch
+
+    with (
+        patch("shutil.which", return_value="ffmpeg"),
+        patch("subprocess.run", side_effect=subprocess.TimeoutExpired("ffmpeg", 1.0)) as mock_run,
+    ):
+        assert run_burn_in("in.mp4", "sub.srt", str(tmp_path / "burn.mp4"), timeout=1.0) is False
+        assert mock_run.call_args.kwargs["timeout"] == 1.0
+
+        assert run_jump_cut("in.wav", str(tmp_path / "jump.wav"), [TimeSpan(0.0, 1.0)], timeout=2.0) is False
+        assert mock_run.call_args.kwargs["timeout"] == 2.0
+
+        assert run_remove_fillers(
+            "in.wav",
+            str(tmp_path / "clean.wav"),
+            [FillerMatch("um", 0.2, 0.4, 0.2, 0.4)],
+            duration=2.0,
+            timeout=3.0,
+        ) is False
+        assert mock_run.call_args.kwargs["timeout"] == 3.0
+
 
 @requires_ffmpeg
 def test_burn_in_real_ffmpeg(sample_video, tmp_path):
@@ -286,6 +339,22 @@ def test_burn_in_real_ffmpeg(sample_video, tmp_path):
     ok = run_burn_in(str(sample_video), str(srt), str(out_mp4))
     assert ok is True
     assert out_mp4.exists() and out_mp4.stat().st_size > 0
+
+    # Subtitle path containing filtergraph delimiters [, ], ,, ; works end-to-end.
+    tricky_srt = write_captions(
+        [CaptionSegment(0.2, 2.0, "Special path test")],
+        tmp_path / "sub[1],a;b.srt",
+        fmt="srt",
+    )
+    out_tricky = tmp_path / "burned_tricky.mp4"
+    ok_tricky = run_burn_in(
+        str(sample_video),
+        str(tricky_srt),
+        str(out_tricky),
+        force_style="FontSize=20,PrimaryColour=&HFFFFFF&",
+    )
+    assert ok_tricky is True
+    assert out_tricky.exists() and out_tricky.stat().st_size > 0
 
 
 # ---------------------------------------------------------------------------
